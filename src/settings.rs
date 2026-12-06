@@ -479,16 +479,17 @@ impl SettingSpec {
         }
         if self.group == 0x16 && self.set == 0x98 {
             let mode = self.query[0];
-            let level = match (mode, n) {
-                (3, 150 | 143) => 0,
-                (3, 200 | 191) => 1,
-                (3, 300 | 238) => 2,
-                (2, 70 | 76) => 0,
-                (2, 90 | 91) => 1,
-                (2, 110 | 105) => 2,
+            let is_e7000 = self.template.get(3).copied() == Some(60);
+            return match (is_e7000, mode, n) {
+                (false, 3, 150) | (true, 3, 143) => Ok(json!(0)),
+                (false, 3, 200) | (true, 3, 191) => Ok(json!(1)),
+                (false, 3, 300) | (true, 3, 238) => Ok(json!(2)),
+                (false, 2, 70) | (true, 2, 76) => Ok(json!(0)),
+                (false, 2, 90) | (true, 2, 91) => Ok(json!(1)),
+                (false, 2, 110) | (true, 2, 105) => Ok(json!(2)),
+                (_, 2 | 3, 0..=300) => Ok(json!(format!("custom ({n}%)"))),
                 _ => bail!("unknown assist ratio {n} for mode {mode}"),
             };
-            return Ok(json!(level));
         }
         if self.scale == 1.0 {
             Ok(json!(n))
@@ -1757,27 +1758,24 @@ fn updated_payload(s: &SettingSpec, original: &[u8], n: i64, unset: bool) -> Res
     payload[..s.selector_len].copy_from_slice(&s.query[..s.selector_len]);
     if s.group == 0x16 && s.set == 0x98 {
         let mode = s.query[0];
-        let is_e7000 =
-            original.get(3).copied() == Some(60) || s.template.get(3).copied() == Some(60);
-        let (ratio, torque) = match (mode, n, is_e7000) {
-            (3, 0, false) => (150u16, 70u8),
-            (3, 1, false) => (200u16, 70u8),
-            (3, 2, false) => (300u16, 70u8),
-            (3, 0, true) => (143u16, 60u8),
-            (3, 1, true) => (191u16, 60u8),
-            (3, 2, true) => (238u16, 60u8),
-            (2, 0, false) => (70u16, 70u8),
-            (2, 1, false) => (90u16, 70u8),
-            (2, 2, false) => (110u16, 70u8),
-            (2, 0, true) => (76u16, 60u8),
-            (2, 1, true) => (91u16, 60u8),
-            (2, 2, true) => (105u16, 60u8),
+        let is_e7000 = s.template.get(3).copied() == Some(60);
+        let ratio = match (mode, n, is_e7000) {
+            (3, 0, false) => 150u16,
+            (3, 1, false) => 200u16,
+            (3, 2, false) => 300u16,
+            (3, 0, true) => 143u16,
+            (3, 1, true) => 191u16,
+            (3, 2, true) => 238u16,
+            (2, 0, false) => 70u16,
+            (2, 1, false) => 90u16,
+            (2, 2, false) => 110u16,
+            (2, 0, true) => 76u16,
+            (2, 1, true) => 91u16,
+            (2, 2, true) => 105u16,
             _ => bail!("invalid assist level {n} for mode {mode}"),
         };
         payload[0] = mode;
         payload[1..3].copy_from_slice(&ratio.to_le_bytes());
-        payload[3] = torque;
-        payload[4..6].copy_from_slice(&500u16.to_le_bytes());
         return Ok(payload);
     }
     if s.name == "switch-mode" {
@@ -1892,11 +1890,34 @@ impl ParsedRestore {
             spec.decode(&self.original_parameters)? == self.before,
             "backup value does not match captured original parameters"
         );
-        if !(spec.group == 0x48 && spec.set == 0x50) {
+        if is_custom_legacy_assist(&spec, &self.before) {
+            validate_custom_legacy_assist(&spec, &self.original_parameters)?;
+        } else if !(spec.group == 0x48 && spec.set == 0x50) {
             validate_input(&spec, &self.planned_value())?;
         }
         Ok(spec)
     }
+}
+
+fn is_custom_legacy_assist(spec: &SettingSpec, before: &Value) -> bool {
+    spec.group == 0x16
+        && spec.set == 0x98
+        && before.as_str().is_some_and(|v| v.starts_with("custom ("))
+}
+
+fn validate_custom_legacy_assist(spec: &SettingSpec, original: &[u8]) -> Result<()> {
+    ensure!(original.len() >= 6, "short original assist parameters");
+    ensure!(
+        original[0] == spec.query[0],
+        "assist backup mode selector does not match {}",
+        spec.name
+    );
+    let ratio = u16::from_le_bytes([original[1], original[2]]);
+    ensure!(
+        ratio <= 300,
+        "assist backup ratio {ratio}% exceeds maximum 300%"
+    );
+    Ok(())
 }
 
 pub fn parse_restore_file(backup_path: &Path) -> Result<ParsedRestore> {
@@ -1991,6 +2012,17 @@ pub fn restore_parsed_for_model(
             slot,
             &setting,
             &parsed.raw_backup,
+            new_backup_path,
+            Some(&serial),
+            model,
+        );
+    }
+    if is_custom_legacy_assist(&setting, &parsed.before) {
+        return restore_legacy_assist(
+            session,
+            slot,
+            &setting,
+            parsed,
             new_backup_path,
             Some(&serial),
             model,
@@ -2184,6 +2216,86 @@ fn restore_switch_mode(
         ensure!(
             got[1] == current[1],
             "switch auxiliary settings changed unexpectedly; original preserved in {}",
+            path.display()
+        );
+    }
+    Ok(ChangeReceipt {
+        setting: s.name.clone(),
+        before,
+        after,
+        backup: path.display().to_string(),
+        changed,
+    })
+}
+
+fn restore_legacy_assist(
+    session: &mut dyn UnitCommands,
+    slot: u8,
+    s: &SettingSpec,
+    parsed: &ParsedRestore,
+    path: &Path,
+    expected_serial: Option<&str>,
+    model: SettingsModel,
+) -> Result<ChangeReceipt> {
+    validate_custom_legacy_assist(s, &parsed.original_parameters)?;
+    let current = session.command(slot, s.group, s.get, &s.query, s.get + 2)?;
+    validate_model_reply(s, &current).context("invalid assist readback")?;
+    ensure!(current.len() >= 6, "short current assist parameters");
+    let before = s.decode(&current)?;
+    let after = s.decode(&parsed.original_parameters)?;
+    let mut payload = s.template.clone();
+    ensure!(
+        payload.len() >= 6,
+        "invalid assist wire layout for {}",
+        s.name
+    );
+    payload[..6].copy_from_slice(&current[..6]);
+    payload[0] = s.query[0];
+    payload[1..3].copy_from_slice(&parsed.original_parameters[1..3]);
+    let serial = checked_serial(session, slot, expected_serial, model)?;
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .context("create new restore backup")?;
+    serde_json::to_writer_pretty(
+        &mut file,
+        &json!({
+            "format": "cranklink-setting-backup-v1",
+            "serial": serial,
+            "slot": slot,
+            "settings_model": model.slug(),
+            "setting": s.name,
+            "before": before,
+            "original_parameters": hex::encode(&current),
+            "planned_parameters": hex::encode(&payload),
+            "group": s.group,
+            "command": s.set,
+            "query": s.query
+        }),
+    )?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    crate::storage::sync_parent(path).context("persist settings backup directory")?;
+    let changed = current[1..3] != payload[1..3];
+    if changed {
+        session
+            .command(slot, s.group, s.set, &payload, s.set + 2)
+            .context(
+                "assist restore failed; outcome may be uncertain, inspect backup and read device",
+            )?;
+        let got = session
+            .command(slot, s.group, s.get, &s.query, s.get + 2)
+            .context("assist restore acknowledged but readback failed; inspect backup")?;
+        validate_model_reply(s, &got).context("invalid assist restore readback")?;
+        ensure!(
+            got.len() >= 6 && got[..3] == payload[..3] && s.decode(&got)? == after,
+            "assist restore readback mismatch; original preserved in {}",
+            path.display()
+        );
+        ensure!(
+            got[3..6] == current[3..6],
+            "shared assist torque/power parameters changed unexpectedly; original preserved in {}",
             path.display()
         );
     }
@@ -3724,5 +3836,194 @@ mod tests {
             );
             assert!(!backup.exists(), "{name}");
         }
+    }
+
+    #[test]
+    fn e8000_custom_assist_ratios_decode_overwrite_preserve_siblings_and_restore() {
+        let boost = spec_for_model("boost-level", SettingsModel::E8000).unwrap();
+        let trail = spec_for_model("trail-level", SettingsModel::E8000).unwrap();
+        // Observed hardware values: 230% Boost (0xe6, 0x00) and 100% Trail (0x64, 0x00).
+        assert_eq!(
+            boost.decode(&[3, 0xe6, 0x00, 70, 0xf4, 0x01]).unwrap(),
+            json!("custom (230%)")
+        );
+        assert_eq!(
+            trail.decode(&[2, 0x64, 0x00, 70, 0xf4, 0x01]).unwrap(),
+            json!("custom (100%)")
+        );
+        assert_eq!(
+            trail.decode(&[2, 0x00, 0x00, 70, 0xf4, 0x01]).unwrap(),
+            json!("custom (0%)")
+        );
+        assert!(boost.decode(&[3, 0x2d, 0x01, 70, 0xf4, 0x01]).is_err()); // 301%
+
+        // A tuned E8000 with 60 Nm / 400 W must still use E8000 ratios (300%, not E7000's 238%)
+        // and preserve its custom torque (60 Nm) and power (400 W = 0x0190) siblings.
+        struct E8000Motor {
+            boost: Vec<u8>,
+            trail: Vec<u8>,
+        }
+        impl UnitCommands for E8000Motor {
+            fn command(
+                &mut self,
+                _: u8,
+                group: u8,
+                command: u8,
+                params: &[u8],
+                _: u8,
+            ) -> Result<Vec<u8>> {
+                Ok(match (group, command, params) {
+                    (1, 0x3c, _) => vec![0x27, 0x3d, 0x62, 0x85, 0xc7, 0x4d, 0xff],
+                    (0x16, 0x9c, [3]) => self.boost.clone(),
+                    (0x16, 0x9c, [2]) => self.trail.clone(),
+                    (0x16, 0x98, p) if p.len() >= 6 && p[0] == 3 => {
+                        self.boost = p[..6].to_vec();
+                        vec![0]
+                    }
+                    (0x16, 0x98, p) if p.len() >= 6 && p[0] == 2 => {
+                        self.trail = p[..6].to_vec();
+                        vec![0]
+                    }
+                    _ => panic!("unexpected {group:02x}/{command:02x} {params:02x?}"),
+                })
+            }
+        }
+        let mut motor = E8000Motor {
+            boost: vec![3, 0xe6, 0x00, 60, 0x90, 0x01],
+            trail: vec![2, 0x64, 0x00, 55, 0x2c, 0x01],
+        };
+        let suffix = format!("{}-{}", std::process::id(), crate::platform::now_ms());
+        let backup = std::env::temp_dir().join(format!("cranklink-e8000-custom-{suffix}.json"));
+        let restore_backup =
+            std::env::temp_dir().join(format!("cranklink-e8000-custom-restore-{suffix}.json"));
+
+        // Overwrite custom 230% Boost to High preset (2 => 300% = 0x012c), keeping 60 Nm / 400 W.
+        let receipt = set_for_model(
+            &mut motor,
+            0,
+            "boost-level",
+            "2",
+            &backup,
+            SettingsModel::E8000,
+        )
+        .unwrap();
+        assert_eq!(receipt.before, json!("custom (230%)"));
+        assert_eq!(receipt.after, json!(2));
+        assert!(receipt.changed);
+        assert_eq!(motor.boost, vec![3, 0x2c, 0x01, 60, 0x90, 0x01]);
+
+        // Restore custom 230% Boost from the pre-write backup, preserving torque/power.
+        let restored = restore_for_model(
+            &mut motor,
+            0,
+            &backup,
+            &restore_backup,
+            SettingsModel::E8000,
+        )
+        .unwrap();
+        assert_eq!(restored.before, json!(2));
+        assert_eq!(restored.after, json!("custom (230%)"));
+        assert!(restored.changed);
+        assert_eq!(motor.boost, vec![3, 0xe6, 0x00, 60, 0x90, 0x01]);
+
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::remove_file(&restore_backup).unwrap();
+
+        // Direct set of a custom string remains refused (presets only for operator input).
+        assert!(validate_new_value(&boost, "custom (230%)", false).is_err());
+
+        // E8000 custom 238% (an E7000 preset value) and E7000 custom 300% (an E8000 preset value)
+        // must never be conflated with presets: each decodes as custom, overwrites, and restores.
+        let e7000_boost = spec_for_model("boost-level", SettingsModel::E7000).unwrap();
+        let e7000_trail = spec_for_model("trail-level", SettingsModel::E7000).unwrap();
+        assert_eq!(
+            boost.decode(&[3, 238, 0, 70, 0xf4, 0x01]).unwrap(),
+            json!("custom (238%)")
+        );
+        assert_eq!(
+            trail.decode(&[2, 105, 0, 70, 0xf4, 0x01]).unwrap(),
+            json!("custom (105%)")
+        );
+        assert_eq!(
+            e7000_boost
+                .decode(&[3, 0x2c, 0x01, 60, 0xf4, 0x01])
+                .unwrap(),
+            json!("custom (300%)")
+        );
+        assert_eq!(
+            e7000_trail.decode(&[2, 110, 0, 60, 0xf4, 0x01]).unwrap(),
+            json!("custom (110%)")
+        );
+        assert_eq!(
+            e7000_boost.decode(&[3, 238, 0, 60, 0xf4, 0x01]).unwrap(),
+            json!(2)
+        );
+        assert_eq!(
+            e7000_trail.decode(&[2, 105, 0, 60, 0xf4, 0x01]).unwrap(),
+            json!(2)
+        );
+
+        let mut e8000_238 = E8000Motor {
+            boost: vec![3, 238, 0, 70, 0xf4, 0x01],
+            trail: vec![2, 105, 0, 70, 0xf4, 0x01],
+        };
+        let b238 = std::env::temp_dir().join(format!("cranklink-e8000-238-{suffix}.json"));
+        let r238 = std::env::temp_dir().join(format!("cranklink-e8000-238-r-{suffix}.json"));
+        let set238 = set_for_model(
+            &mut e8000_238,
+            0,
+            "boost-level",
+            "2",
+            &b238,
+            SettingsModel::E8000,
+        )
+        .unwrap();
+        assert!(set238.changed);
+        assert_eq!(set238.before, json!("custom (238%)"));
+        assert_eq!(set238.after, json!(2));
+        assert_eq!(e8000_238.boost[1..3], [0x2c, 0x01]);
+        let res238 =
+            restore_for_model(&mut e8000_238, 0, &b238, &r238, SettingsModel::E8000).unwrap();
+        assert_eq!(res238.after, json!("custom (238%)"));
+        assert_eq!(e8000_238.boost[1..3], [238, 0]);
+        std::fs::remove_file(&b238).unwrap();
+        std::fs::remove_file(&r238).unwrap();
+
+        let mut e7000_300 = E8000Motor {
+            boost: vec![3, 0x2c, 0x01, 60, 0xf4, 0x01],
+            trail: vec![2, 110, 0, 60, 0xf4, 0x01],
+        };
+        let b300 = std::env::temp_dir().join(format!("cranklink-e7000-300-{suffix}.json"));
+        let r300 = std::env::temp_dir().join(format!("cranklink-e7000-300-r-{suffix}.json"));
+        let set300 = set_for_model(
+            &mut e7000_300,
+            0,
+            "boost-level",
+            "2",
+            &b300,
+            SettingsModel::E7000,
+        )
+        .unwrap();
+        assert!(set300.changed);
+        assert_eq!(set300.before, json!("custom (300%)"));
+        assert_eq!(set300.after, json!(2));
+        assert_eq!(e7000_300.boost[1..3], [238, 0]);
+        let res300 =
+            restore_for_model(&mut e7000_300, 0, &b300, &r300, SettingsModel::E7000).unwrap();
+        assert_eq!(res300.after, json!("custom (300%)"));
+        assert_eq!(e7000_300.boost[1..3], [0x2c, 0x01]);
+        std::fs::remove_file(&b300).unwrap();
+        std::fs::remove_file(&r300).unwrap();
+
+        // E7000 uses E7000 preset ratios while still preserving custom torque/power siblings.
+        let planned =
+            updated_payload(&e7000_boost, &[3, 0xc8, 0x00, 50, 0x90, 0x01], 2, false).unwrap();
+        assert_eq!(planned[..6], [3, 238, 0, 50, 0x90, 0x01]);
+
+        // Out-of-range custom assist restore backups are rejected before writing, while
+        // custom sibling torque/power bytes (preserved untouched on restore) remain accepted.
+        assert!(validate_custom_legacy_assist(&boost, &[2, 0xe6, 0x00, 70, 0xf4, 0x01]).is_err());
+        assert!(validate_custom_legacy_assist(&boost, &[3, 0x2d, 0x01, 70, 0xf4, 0x01]).is_err());
+        assert!(validate_custom_legacy_assist(&boost, &[3, 0xe6, 0x00, 75, 0x58, 0x02]).is_ok());
     }
 }

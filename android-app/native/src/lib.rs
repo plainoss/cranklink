@@ -552,9 +552,23 @@ fn write_route<'a>(
     let names: Vec<_> = names.collect();
     if !is_master_session {
         for name in &names {
-            let is_e8000_safe =
-                is_e8000_motor(motor) && matches!(*name, "destination" | "tire-circumference");
+            let is_e8000_safe = is_e8000_motor(motor)
+                && motor_support::e8000_allows_normal_ble_regulation_writes(&motor.dcas_version)
+                && matches!(*name, "destination" | "tire-circumference");
             if !is_e8000_safe && settings::requires_ble_master_routing(name) {
+                if is_e8000_motor(motor) && matches!(*name, "destination" | "tire-circumference") {
+                    if motor.dcas_version.trim().is_empty() {
+                        bail!(
+                            "{} can't be changed over Bluetooth without a verified DU-E8000/DU-E8080 firmware version below 4.9.0 (4.9.0 or newer requires a wired SM-PCE02 adapter in the cranklink web app or command line).",
+                            master_setting_label(name),
+                        );
+                    }
+                    bail!(
+                        "{} can't be changed over Bluetooth on DU-E8000/DU-E8080 firmware {} (4.9.0 or newer requires a wired SM-PCE02 adapter in the cranklink web app or command line).",
+                        master_setting_label(name),
+                        motor.dcas_version
+                    );
+                }
                 bail!(
                     "{} can't be changed over this Bluetooth connection on this bike. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line.",
                     master_setting_label(name)

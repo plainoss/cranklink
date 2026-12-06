@@ -107,7 +107,7 @@ cranklink --port usb -s <SERIAL> settings set destination 1 --backup e8000-regio
 cranklink --port usb settings restore e8000-region-before.json --backup e8000-region-current.json
 ```
 
-Automatic CLI routing selects master for region, wheel and lamp writes. On bikes with SC-E8000 displays, the web and Android apps automatically select normal Bluetooth routing, allowing region and wheel circumference saves/restores with verified readback and backups. Settings requiring bus master routing (such as lamp output) or bikes requiring master separation (such as DU-EP800 on SC-E7000/EW-EN100 displays) provide clear guidance to connect using a USB PCE cable. See [Bluetooth routing](bluetooth.md#connection-mode).
+Automatic CLI routing selects master for region, wheel and lamp writes. On bikes with SC-E8000 displays, the web and Android apps automatically select normal Bluetooth routing. On DU-E8000/E8080 firmware below D4.9.0, region and wheel circumference saves/restores can run over that route with verified readback and backups; on D4.9.0 and newer, region and wheel circumference writes are rejected over normal Bluetooth routing (`0x003A`) and require a wired SM-PCE02 USB connection, while assist tuning remains wireless. Settings requiring bus master routing (such as lamp output) or bikes requiring master separation (such as DU-EP800 on SC-E7000/EW-EN100 displays) likewise provide guidance to connect using a USB PCE cable. See [Bluetooth routing](bluetooth.md#connection-mode).
 
 On EP-series drive units (EP800, EP600, EP801, EP500), `assist-pattern` selects the active assist profile: `5` Profile 1 or `6` Profile 2. The apps label it **Active assist profile**; each profile keeps its own `profile1.*` or `profile2.*` torque, assist character and start response.
 
@@ -116,11 +116,12 @@ On EP-series drive units (EP800, EP600, EP801, EP500), `assist-pattern` selects 
 Older e-MTB and trekking drive units use dedicated assist opcodes rather than dual profile structures:
 
 - **DU-E8000** (from D4.1.0) and **DU-E7000**:
-  - `assist-pattern`: Preset mode (`2` Dynamic, `3` Explorer, `4` Custom). The apps label this **Assist mode preset**. Dynamic stages Boost High and Trail Low; Explorer stages Boost Medium and Trail Medium; manual Boost/Trail level changes select Custom.
+  - `assist-pattern`: Preset mode (`2` Dynamic, `3` Explorer, `4` Custom). The apps label this **Assist mode preset**. Dynamic stages Boost High and Trail Low; Explorer stages Boost Medium and Trail Medium; manual Boost/Trail level changes select Custom. Unavailable assist levels are never auto-staged.
   - `boost-level`: Boost assist level (`0` Low, `1` Medium, `2` High).
   - `trail-level`: Trail assist level (`0` Low, `1` Medium, `2` High).
   - On DU-E8000, Boost levels correspond to assist ratios of 150%, 200%, and 300% at 70 Nm torque limit and 500 W power ceiling; Trail levels correspond to 70%, 90%, and 110%.
   - On DU-E7000, Boost levels correspond to assist ratios of 143%, 191%, and 238% at 60 Nm torque limit; Trail levels correspond to 76%, 91%, and 105%.
+  - Custom assist ratios outside the three factory presets (0–300%, such as motors previously tuned with another tool) read and display as `"custom (N%)"` instead of being marked unavailable. Overwriting them with a preset preserves existing torque and power bytes in the same record, and restoring the pre-write backup writes the original custom ratio back.
 - **DU-E6100**:
   - `assist-pattern`: Motor response pattern (`0` Comfort, `1` Sportive). Comfort delivers smooth, gradual assist ramp-up; Sportive delivers responsive, higher initial torque.
 

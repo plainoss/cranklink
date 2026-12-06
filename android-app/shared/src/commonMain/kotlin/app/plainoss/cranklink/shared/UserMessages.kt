@@ -20,6 +20,8 @@ fun userFacingError(error: String): String {
             "The connected motor’s serial doesn’t match the one this session expects. No change was sent."
         AUTH_REJECTED.containsMatchIn(text) ->
             "The motor rejected authorization for this change. Nothing was retried."
+        BLE_ROUTE_WRITE_REJECTED.containsMatchIn(text) ->
+            "The motor rejected this write over the current Bluetooth route. Change this setting with a wired SM-PCE02 USB adapter in the cranklink web app or command line."
         TIMEOUT.containsMatchIn(text) ->
             "The bike stopped responding over Bluetooth. Reconnect to read its current settings."
         LINK_CLOSED.containsMatchIn(text) ->
@@ -60,6 +62,7 @@ private val IDENTITY_UNSUPPORTED = Regex("unsupported for this motor identity", 
 private val FIRMWARE_UNSUPPORTED = Regex("protected writes require an unambiguous", RegexOption.IGNORE_CASE)
 private val SERIAL_MISMATCH = Regex("serial mismatch", RegexOption.IGNORE_CASE)
 private val AUTH_REJECTED = Regex("authentication (?:challenge|reply) rejected", RegexOption.IGNORE_CASE)
+private val BLE_ROUTE_WRITE_REJECTED = Regex("rejected BLE [^:\\n]*: reply [0-9a-f]{6}3a00[0-9a-f]*|(?:setting write|rejected BLE)[^\\n]*\\bstatus\\s+0x0*3a\\b", RegexOption.IGNORE_CASE)
 private val TIMEOUT = Regex("BLE response timeout|notification overflow|notification size or queue limit|Bluetooth \\w+ timed out|Bluetooth connection timed out", RegexOption.IGNORE_CASE)
 private val LINK_CLOSED = Regex("Bluetooth disconnected|Bluetooth connection is closed|Bluetooth is not connected|BLE session failed|GATT Server is disconnected", RegexOption.IGNORE_CASE)
 /** The core's batch planner (src/settings/batch.rs) reports how far a save got this way. */

@@ -13,6 +13,7 @@ class UserMessagesTest {
         assertTrue(userFacingError("Bluetooth disconnected (GATT 8); reconnect").startsWith("The Bluetooth link closed."))
         assertTrue(userFacingError("read failed: cleanup could not be confirmed: Bluetooth connection is closed").contains("confirmed it was released"))
         assertTrue(userFacingError("settings/authentication is unsupported for this motor identity").endsWith("No change was sent."))
+        assertTrue(userFacingError("unit/gateway rejected BLE group 35 command 00: reply 0035033a00ffffc74dff").contains("SM-PCE02"))
     }
 
     @Test

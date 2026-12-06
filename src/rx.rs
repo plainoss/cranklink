@@ -458,9 +458,9 @@ impl FirmwareIo for NormalBridge<'_> {
         self.session.send(control, &p)
     }
     fn wait(&mut self, timeout: Duration, check: impl Fn(&Frame) -> bool) -> Result<Frame> {
-        let pc_slot = self.session.normal_pc_slot();
+        let reply_slot = self.session.reply_slot();
         self.session.wait(timeout, |f| {
-            f.control == 0x48 && f.payload.first() == Some(&pc_slot) && check(f)
+            f.control == 0x48 && f.payload.first() == Some(&reply_slot) && check(f)
         })
     }
     fn discard_matching(&mut self, check: impl Fn(&Frame) -> bool) {

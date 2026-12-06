@@ -830,7 +830,16 @@ impl BleSession {
             let mut unit =
                 crate::device::UnitIdentity::from_reply(slot, self.model_identity(slot)?)?;
             if resolve_names {
-                unit.resolve_name(self)?;
+                if let Err(err) = unit.resolve_name(self) {
+                    let msg = format!("{err:#}");
+                    if !msg.contains("unit/gateway rejected BLE group")
+                        && !msg.contains("no verified part identity command")
+                        && !msg.contains("truncated component part identity")
+                        && !msg.contains("truncated component model discriminator")
+                    {
+                        return Err(err);
+                    }
+                }
             }
             units.push(unit);
         }
@@ -1393,11 +1402,17 @@ impl UnitCommands for BleSession {
         });
 
         let n = response?;
-        ensure!(
-            n.value[2] == response_cmd,
-            "unit/gateway rejected BLE group {group:02X} command {command:02X}: reply {}",
-            hex::encode(&n.value)
-        );
+        if n.value[2] != response_cmd {
+            let detail = if n.value.get(3..5) == Some(&[0x3a, 0x00]) {
+                " (status 0x003A: write permission or routing requirement not met)"
+            } else {
+                ""
+            };
+            bail!(
+                "unit/gateway rejected BLE group {group:02X} command {command:02X}: reply {}{detail}",
+                hex::encode(&n.value)
+            );
+        }
         Ok(n.value[3..].to_vec())
     }
 }
@@ -3630,9 +3645,9 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn normal_e8000_410_legacy_auth_allows_mocked_region_and_wheel_backup_readback() {
-        // A peer that accepts these normal-route SETs is a protocol fixture,
-        // not evidence that a particular bike accepts them on hardware.
+    fn normal_e8000_480_legacy_auth_allows_mocked_region_and_wheel_backup_readback() {
+        // Firmware 4.8.0.0 requires legacy drive-unit auth (>= 4.7.0.0) while still
+        // permitting normal-BLE regulation writes (< 4.9.0.0).
         let (mut session, state) = mock();
         {
             let mut peer = state.borrow_mut();
@@ -3641,7 +3656,7 @@ pub(crate) mod tests {
             peer.motor_slot = Some(0);
             peer.stock_series = Some(0x12);
             peer.motor_params = Some(vec![0; 7]);
-            peer.motor_version = Some(vec![0x4a, 0, 0]);
+            peer.motor_version = Some(vec![0x48, 0, 0]);
             peer.tire_circumference = 2200;
             peer.allow_normal_regulation_writes = true;
         }
@@ -3649,7 +3664,7 @@ pub(crate) mod tests {
         session.authenticate().unwrap();
         let identity = session.start_component(Some(0), None).unwrap();
         assert_eq!(identity.slot, 0, "exercise the normal gateway proxy");
-        assert_eq!(identity.dcas_version, "4.10.0.0");
+        assert_eq!(identity.dcas_version, "4.8.0.0");
         // Authenticate the same synthetic motor serial used by durable backups.
         assert!(session.authenticate_unit_settings("FFFFFFFFFFFF").is_err());
         assert!(!state.borrow().unit_authenticated);
@@ -3702,6 +3717,110 @@ pub(crate) mod tests {
             );
         }
         session.stop().unwrap();
+    }
+
+    #[test]
+    fn ble_command_rejection_appends_status_003a_explanation() {
+        struct RejectGatt {
+            reply: Vec<u8>,
+            sent: bool,
+        }
+        impl Gatt for RejectGatt {
+            fn characteristics(&self) -> Vec<CharacteristicInfo> {
+                let info = |id, write, notify| CharacteristicInfo {
+                    id,
+                    read: id == AUTH_NONCE,
+                    write,
+                    write_without_response: false,
+                    notify,
+                    indicate: false,
+                };
+                vec![
+                    info(AUTH_CONTROL, true, true),
+                    info(AUTH_NONCE, false, false),
+                    info(PCE_RESPONSE, false, true),
+                    info(PCE_COMMAND, true, false),
+                    info(FREE_RESPONSE, false, true),
+                    info(FREE_COMMAND, true, false),
+                    info(FEATURE, true, false),
+                ]
+            }
+            fn read(&mut self, _: u16) -> Result<Vec<u8>> {
+                Ok(Vec::new())
+            }
+            fn subscribe(&mut self, _: u16) -> Result<()> {
+                Ok(())
+            }
+            fn write(&mut self, id: u16, _: &[u8], _: bool) -> Result<()> {
+                if id == FREE_COMMAND {
+                    self.sent = true;
+                }
+                Ok(())
+            }
+            fn receive(&mut self, _: Duration) -> Result<Option<Notification>> {
+                if self.sent {
+                    self.sent = false;
+                    return Ok(Some(Notification {
+                        characteristic: FREE_RESPONSE,
+                        value: self.reply.clone(),
+                    }));
+                }
+                Ok(None)
+            }
+            fn passkey(&mut self) -> Result<String> {
+                Ok("000000".into())
+            }
+            fn close(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut s_3a = BleSession::new(
+            Box::new(RejectGatt {
+                reply: vec![0, 0x16, 0xab, 0x3a, 0x00, 0xff, 0xff],
+                sent: false,
+            }),
+            None,
+        )
+        .unwrap();
+        s_3a.authenticated = true;
+        s_3a.gateway_mode = true;
+        s_3a.pc_slot = 13;
+        s_3a.target_slot = Some(0);
+        let err_3a = s_3a
+            .command(0, 0x16, 0xa8, &[1, 0, 0xff, 0xff], 0xaa)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_3a.contains("unit/gateway rejected BLE group 16 command A8: reply 0016ab3a00ffff"),
+            "{err_3a}"
+        );
+        assert!(
+            err_3a.contains("(status 0x003A: write permission or routing requirement not met)"),
+            "{err_3a}"
+        );
+
+        let mut s_other = BleSession::new(
+            Box::new(RejectGatt {
+                reply: vec![0, 0x16, 0xab, 0x01, 0x00],
+                sent: false,
+            }),
+            None,
+        )
+        .unwrap();
+        s_other.authenticated = true;
+        s_other.gateway_mode = true;
+        s_other.pc_slot = 13;
+        s_other.target_slot = Some(0);
+        let err_other = s_other
+            .command(0, 0x16, 0xa8, &[1, 0, 0xff, 0xff], 0xaa)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_other.contains("unit/gateway rejected BLE group 16 command A8: reply 0016ab0100"),
+            "{err_other}"
+        );
+        assert!(!err_other.contains("0x003A"), "{err_other}");
     }
 
     #[test]

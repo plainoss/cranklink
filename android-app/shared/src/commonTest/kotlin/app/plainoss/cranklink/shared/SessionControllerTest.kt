@@ -920,6 +920,110 @@ class SessionControllerTest {
     }
 
     @Test
+    fun e8000NormalBleLocksRegulationWritesFrom490WhileKeepingAssistWritableAndCustomRatiosRestorable() = runTest {
+        assertTrue(e8000AllowsNormalBleRegulationWrites("4.8.0.0"))
+        assertFalse(e8000AllowsNormalBleRegulationWrites("4.9.0.0"))
+        assertFalse(e8000AllowsNormalBleRegulationWrites("4.10.0.0"))
+        assertFalse(e8000AllowsNormalBleRegulationWrites(null))
+
+        val specs = listOf(
+            schema("destination", 0, 1, choices = listOf(0, 1)),
+            schema("tire-circumference", 1300, 3000),
+            schema("lamp", 0, 1, choices = listOf(0, 1)),
+            schema("assist-pattern", 2, 4, choices = listOf(2, 3, 4)),
+            schema("boost-level", 0, 2, choices = listOf(0, 1, 2)),
+            schema("trail-level", 0, 2, choices = listOf(0, 1, 2)),
+        )
+        val values = mapOf(
+            "destination" to "1",
+            "tire-circumference" to "1799",
+            "lamp" to "1",
+            "assist-pattern" to "2",
+            "boost-level" to "custom (230%)",
+            "trail-level" to "custom (100%)",
+        )
+        val snapshot = fixture()
+            .withIdentity("master_routing", JsonPrimitive(false))
+            .withIdentity("model_series", JsonPrimitive(0x12))
+            .withIdentity("model_name", JsonPrimitive("DU-E8000"))
+            .withIdentity("settings_model", JsonPrimitive("e8000"))
+            .withIdentity("dcas_version", JsonPrimitive("4.10.0.0"))
+            .withSnapshotValues(values.mapValues { buildJsonObject { put("value", it.value) } })
+            .let { JsonObject(it + ("schema" to JsonArray(specs))) }
+        val controller = SessionController(FakeBackend(snapshot))
+        controller.connect(master = false)
+
+        val byName = controller.state.value.settings.associateBy { it.name }
+        assertFalse(byName.getValue("destination").writable)
+        assertFalse(byName.getValue("tire-circumference").writable)
+        assertFalse(byName.getValue("lamp").writable)
+        assertTrue(byName.getValue("assist-pattern").writable)
+        assertTrue(byName.getValue("boost-level").writable)
+        assertTrue(byName.getValue("trail-level").writable)
+        assertEquals("custom (230%)", controller.state.value.values["boost-level"])
+        assertEquals("custom (100%)", controller.state.value.values["trail-level"])
+        assertTrue(byName.getValue("boost-level").canWriteBack("custom (230%)"))
+        assertFalse(byName.getValue("boost-level").canWriteBack("custom (350%)"))
+        assertEquals("custom (230%)", formatSettingValue("boost-level", "custom (230%)", "e8000"))
+
+        controller.stage("destination", "0")
+        assertTrue(controller.state.value.staged.isEmpty())
+        assertTrue(controller.state.value.error!!.contains("4.9.0 or newer") && controller.state.value.error!!.contains("SM-PCE02"))
+        controller.stage("tire-circumference", "2200")
+        assertTrue(controller.state.value.staged.isEmpty())
+        assertTrue(controller.state.value.error!!.contains("4.9.0 or newer") && controller.state.value.error!!.contains("SM-PCE02"))
+
+        // Staging Boost preset works over normal BLE and auto-stages Custom (4);
+        // selecting Dynamic (2) applies Boost=2/Trail=0 and unstages assist-pattern, then
+        // undoing trail-level and boost-level back to custom ratios must not re-stage assist-pattern.
+        controller.stage("boost-level", "2")
+        assertEquals("2", controller.state.value.staged["boost-level"])
+        assertEquals("4", controller.state.value.staged["assist-pattern"])
+        controller.stage("assist-pattern", "2")
+        assertEquals(mapOf("boost-level" to "2", "trail-level" to "0"), controller.state.value.staged)
+        controller.stage("trail-level", "custom (100%)")
+        assertEquals(mapOf("boost-level" to "2"), controller.state.value.staged)
+        controller.stage("boost-level", "custom (230%)")
+        assertTrue(controller.state.value.staged.isEmpty())
+
+        // Firmware strictly below 4.9.0.0 keeps destination and tire-circumference writable over normal BLE while locking lamp.
+        val legacySnapshot = snapshot.withIdentity("dcas_version", JsonPrimitive("4.8.0.0"))
+        val legacyController = SessionController(FakeBackend(legacySnapshot))
+        legacyController.connect(master = false)
+        val legacyByName = legacyController.state.value.settings.associateBy { it.name }
+        assertTrue(legacyByName.getValue("destination").writable)
+        assertTrue(legacyByName.getValue("tire-circumference").writable)
+        assertFalse(legacyByName.getValue("lamp").writable)
+
+        // Unavailable boost/trail levels must not be auto-staged when changing assist-pattern.
+        val availableValues = mapOf(
+            "destination" to "1",
+            "tire-circumference" to "1799",
+            "lamp" to "1",
+            "assist-pattern" to "2",
+        )
+        val unavailableSnapshot = fixture()
+            .withIdentity("master_routing", JsonPrimitive(false))
+            .withIdentity("model_series", JsonPrimitive(0x12))
+            .withIdentity("model_name", JsonPrimitive("DU-E8000"))
+            .withIdentity("settings_model", JsonPrimitive("e8000"))
+            .withIdentity("dcas_version", JsonPrimitive("4.10.0.0"))
+            .withSnapshotValues(availableValues.mapValues { buildJsonObject { put("value", it.value) } })
+            .let {
+                val snap = it["snapshot"] as JsonObject
+                JsonObject(it + ("schema" to JsonArray(specs)) + ("snapshot" to JsonObject(snap + ("unavailable" to buildJsonObject {
+                    put("boost-level", "unavailable")
+                    put("trail-level", "unavailable")
+                }))))
+            }
+        val unavailController = SessionController(FakeBackend(unavailableSnapshot))
+        unavailController.connect(master = false)
+        assertEquals(AppPhase.Ready, unavailController.state.value.phase)
+        unavailController.stage("assist-pattern", "3")
+        assertEquals(mapOf("assist-pattern" to "3"), unavailController.state.value.staged)
+    }
+
+    @Test
     fun physicalEditsKeepCanonicalStateAndNativeSaveContract() = runTest {
         val backend = FakeBackend(fixture(
             extraSchema = listOf(schema("light-output", 135, 2700), schema("display-speed-adjustment", -50, 50, step = 5)),

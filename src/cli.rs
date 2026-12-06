@@ -2057,6 +2057,12 @@ fn execute_ble(cli: Cli, is_json: bool) -> Result<()> {
                 )?;
                 let model = resolve_settings_model(&mut session, &id)?;
                 validate_settings_preflight(&command, model, &serial, true)?;
+                validate_ble_e8000_write_route(
+                    &command,
+                    model,
+                    &id.dcas_version,
+                    session.is_master_routing(),
+                )?;
                 ensure!(
                     !(cli.no_auth && write_requires_unit_auth(&command, model, cli.unit_auth)),
                     "setting requires drive-unit authentication, but --no-auth was specified"
@@ -2979,6 +2985,83 @@ fn validate_settings_preflight(
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Refuse regulation setting writes (`destination` and `tire-circumference`)
+/// over normal BLE routing on DU-E8000/DU-E8080 firmware 4.9.0.0 and newer
+/// before running drive-unit authentication.
+fn validate_ble_e8000_write_route(
+    command: &SettingsCommand,
+    model: crate::settings::SettingsModel,
+    firmware: &str,
+    master_routing: bool,
+) -> Result<()> {
+    if master_routing
+        || !matches!(
+            model,
+            crate::settings::SettingsModel::E8000 | crate::settings::SettingsModel::E8000Pre41
+        )
+        || crate::motor_support::e8000_allows_normal_ble_regulation_writes(firmware)
+    {
+        return Ok(());
+    }
+    let is_e8000_regulation = |name: &str| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "destination" | "tire-circumference"
+        )
+    };
+    let blocked_setting: Option<String> = match command {
+        SettingsCommand::Set {
+            name,
+            dry_run: false,
+            ..
+        } if is_e8000_regulation(name) => Some(name.clone()),
+        SettingsCommand::Restore { file, parsed, .. } => {
+            let setting = match parsed {
+                Some(p) => p.setting.clone(),
+                None => crate::settings::parse_restore_file(file)?.setting,
+            };
+            is_e8000_regulation(&setting).then_some(setting)
+        }
+        SettingsCommand::Batch { operations, .. } => {
+            let mut blocked = None;
+            for op in operations {
+                match op {
+                    crate::settings::batch::Operation::Set { name, .. }
+                        if is_e8000_regulation(name) =>
+                    {
+                        blocked = Some(name.clone());
+                        break;
+                    }
+                    crate::settings::batch::Operation::Restore { file, parsed } => {
+                        let setting = match parsed {
+                            Some(p) => p.setting.clone(),
+                            None => crate::settings::parse_restore_file(file)?.setting,
+                        };
+                        if is_e8000_regulation(&setting) {
+                            blocked = Some(setting);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            blocked
+        }
+        _ => None,
+    };
+    if let Some(setting) = blocked_setting {
+        if firmware.trim().is_empty() {
+            anyhow::bail!(
+                "{setting} cannot be changed over Bluetooth without a verified DU-E8000/DU-E8080 firmware version below 4.9.0 (4.9.0 or newer requires a wired SM-PCE02 USB connection)"
+            );
+        }
+        anyhow::bail!(
+            "{setting} cannot be changed over Bluetooth on DU-E8000/DU-E8080 firmware {firmware} (4.9.0 or newer requires a wired SM-PCE02 USB connection)"
+        );
     }
     Ok(())
 }
@@ -6052,5 +6135,101 @@ mod cli_tests {
         .contains("backup belongs to another motor"));
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ble_e8000_normal_route_blocks_regulation_writes_from_4_9_0_onwards() {
+        let set_cmd = |name: &str, dry_run: bool| SettingsCommand::Set {
+            name: name.into(),
+            value: "1".into(),
+            backup: None,
+            dry_run,
+        };
+        // Firmware < 4.9.0.0 allows normal BLE regulation writes; >= 4.9.0.0 refuses them.
+        for setting in ["destination", "tire-circumference"] {
+            validate_ble_e8000_write_route(
+                &set_cmd(setting, false),
+                crate::settings::SettingsModel::E8000,
+                "4.8.0.0",
+                false,
+            )
+            .unwrap();
+            let err = validate_ble_e8000_write_route(
+                &set_cmd(setting, false),
+                crate::settings::SettingsModel::E8000,
+                "4.9.0.0",
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("SM-PCE02"), "{setting}: {err}");
+            assert!(err.contains("4.9.0.0"), "{setting}: {err}");
+            // Dry runs and master routing remain allowed.
+            validate_ble_e8000_write_route(
+                &set_cmd(setting, true),
+                crate::settings::SettingsModel::E8000,
+                "4.10.0.0",
+                false,
+            )
+            .unwrap();
+            validate_ble_e8000_write_route(
+                &set_cmd(setting, false),
+                crate::settings::SettingsModel::E8000,
+                "4.10.0.0",
+                true,
+            )
+            .unwrap();
+        }
+        // Assist tuning settings stay allowed over normal BLE on 4.10.0.0.
+        for assist in ["assist-pattern", "boost-level", "trail-level"] {
+            validate_ble_e8000_write_route(
+                &set_cmd(assist, false),
+                crate::settings::SettingsModel::E8000,
+                "4.10.0.0",
+                false,
+            )
+            .unwrap();
+        }
+        // Batch containing destination on 4.10.0.0 normal BLE is refused before writes.
+        let batch_cmd = SettingsCommand::Batch {
+            plan: PathBuf::from("plan.json"),
+            backup_prefix: None,
+            operations: vec![
+                crate::settings::batch::Operation::Set {
+                    name: "boost-level".into(),
+                    value: "2".into(),
+                },
+                crate::settings::batch::Operation::Set {
+                    name: "destination".into(),
+                    value: "1".into(),
+                },
+            ],
+        };
+        assert!(validate_ble_e8000_write_route(
+            &batch_cmd,
+            crate::settings::SettingsModel::E8000,
+            "4.10.0.0",
+            false,
+        )
+        .is_err());
+        // Restore of tire-circumference on 4.10.0.0 normal BLE is also refused.
+        let restore_cmd = SettingsCommand::Restore {
+            file: PathBuf::from("backup.json"),
+            backup: None,
+            parsed: Some(crate::settings::ParsedRestore {
+                serial: "273d6285c74d".into(),
+                setting: "tire-circumference".into(),
+                before: serde_json::json!(1799),
+                original_parameters: vec![0x07, 0x07, 0, 0],
+                raw_backup: serde_json::json!({}),
+            }),
+        };
+        assert!(validate_ble_e8000_write_route(
+            &restore_cmd,
+            crate::settings::SettingsModel::E8000,
+            "4.10.0.0",
+            false,
+        )
+        .is_err());
     }
 }

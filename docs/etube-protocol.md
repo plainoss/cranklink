@@ -343,8 +343,7 @@ of 128. Invalid escapes, checksums and oversized frames are rejected.
 | `1B` | `3B` | Master connected-slot bitmap, at least four bytes. |
 | `07 subcommand [mask]` | `27` | Fast bridge control; masks, when present, are LE32. |
 
-Normal/master requests mode `20` and expects `A0 | pc_slot`; update/master
-requests `60` and expects `E0 | pc_slot`. Low five bits hold the local slot.
+Normal/slave requests mode `00` (`23 00` when an active bus master assigns a slave slot, or `23 10` when no active bus master is present) and expects `80 | pc_slot` with non-zero `pc_slot`. On externally powered bikes (`power state 01`), Cranklink tries normal/slave mode first so the adapter joins an active bus master (such as DU-E8000) without colliding with its bus clock, queries the master's connected-slot bitmap (`01/14 -> 01/16`) and slave stock cache (`02/14 -> 02/16`), and falls back to normal/master mode on `23 10`. Normal/master requests mode `20` and expects `A0 | pc_slot`; update/master requests `60` and expects `E0 | pc_slot`. Low five bits hold the local slot.
 Slot `i` occupies bitmap byte `i/8`, bit `i%8`, for slots 0–31. The simulator's
 virtual broadcast target 63 is outside this USB target-selection range.
 
@@ -358,12 +357,17 @@ before the motor rejoins, so Cranklink repeats discovery up to four times
 before it reports that the application did not return.
 Adapter supply does not establish traction power or assist readiness. The
 [initialization sequence](../src/device.rs) (`Session::initialize`) preserves
-those distinctions.
+those distinctions. During wired `units` inventory, optional unlinked part and
+model-discriminator queries (`04/0C`, `32/9C`, `16/7C`) that a component refuses
+or ignores outside PC-link leave its verified stock identity and candidates
+intact rather than aborting discovery.
 
 ### Component identity and diagnostic reads
 
 Normal USB requests contain `[target,group,opcode,parameters…]`; replies contain
-`[pc_slot,group,reply_opcode,parameters…]`. In the ordinary service families
+`[reply_slot,group,reply_opcode,parameters…]` (SM-PCE02 writes `00` in byte 0 of
+forwarded `48` replies even in normal slave mode where `pc_slot` is non-zero,
+while `32/10` start/stop payloads carry the assigned `pc_slot`). In the ordinary service families
 below, success is request opcode +2 and error is +3. Adapter and boot commands
 have their own reply rules. Validate route, group, opcode, length and echoed
 selectors together.
