@@ -54,13 +54,22 @@ class SessionController(private val backend: AppBackend) {
         }
     }
 
-    private fun lockedOverBluetooth(label: String) =
-        "$label can't be changed over this Bluetooth connection on this bike. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line."
+    private fun lockedOverBluetooth(identity: MotorIdentity, settingName: String, label: String): String {
+        val isE8000 = identity.modelSlug in setOf("e8000", "e8000-pre41")
+        if (isE8000 && settingName in setOf("destination", "tire-circumference")) {
+            val reason = TuningRules.parseFirmwareVersion(identity.dcasVersion)
+                ?.let { "on DU-E8000 firmware 4.9.0 or newer (${identity.dcasVersion} detected)" }
+                ?: "without a verified DU-E8000 firmware version below 4.9.0"
+            return "$label can't be changed over Bluetooth $reason. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line."
+        }
+        return "$label can't be changed over this Bluetooth connection on this bike. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line."
+    }
 
-    private fun requiresMasterRouting(modelSlug: String, settingName: String): Boolean {
-        val isE8000 = modelSlug in setOf("e8000", "e8000-pre41")
+    private fun requiresMasterRouting(identity: MotorIdentity, settingName: String): Boolean {
+        val isE8000 = identity.modelSlug in setOf("e8000", "e8000-pre41")
+        val e8000AllowsReg = isE8000 && e8000AllowsNormalBleRegulationWrites(identity.dcasVersion)
         return settingName in setOf("lamp", "lighting-time") ||
-            (!isE8000 && settingName in setOf("destination", "tire-circumference"))
+            (!e8000AllowsReg && settingName in setOf("destination", "tire-circumference"))
     }
 
     fun stage(name: String, value: String) {
@@ -100,8 +109,8 @@ class SessionController(private val backend: AppBackend) {
         require(TuningRules.allowedName(name)) { "This setting is not available in the STEPS app." }
         val setting = current.settings.singleOrNull { it.name == name }
             ?: error("This setting is not supported by the connected motor.")
-        require(identity.masterRouting || !requiresMasterRouting(identity.modelSlug, name)) {
-            lockedOverBluetooth(setting.label)
+        require(identity.masterRouting || !requiresMasterRouting(identity, name)) {
+            lockedOverBluetooth(identity, name, setting.label)
         }
         require(name !in current.unavailable && name in current.values) { "Read this setting from the bike before changing it." }
         // Restoring the bike's own value removes the change without validating it:
@@ -156,18 +165,20 @@ class SessionController(private val backend: AppBackend) {
                 note = "Assist speed changes to ${formatSettingValue("speed-limit", fitted, model)} to fit this market region."
             }
         } else if (model in setOf("e8000", "e7000")) {
+            fun canAutoStage(key: String): Boolean =
+                key in current.values && key !in current.unavailable && current.settings.any { it.name == key && it.writable }
             if (name == "assist-pattern") {
                 val p = normalized.toIntOrNull()
                 if (p == 2) {
-                    if (current.settings.any { it.name == "boost-level" }) put("boost-level", "2")
-                    if (current.settings.any { it.name == "trail-level" }) put("trail-level", "0")
+                    if (canAutoStage("boost-level")) put("boost-level", "2")
+                    if (canAutoStage("trail-level")) put("trail-level", "0")
                 } else if (p == 3) {
-                    if (current.settings.any { it.name == "boost-level" }) put("boost-level", "1")
-                    if (current.settings.any { it.name == "trail-level" }) put("trail-level", "1")
+                    if (canAutoStage("boost-level")) put("boost-level", "1")
+                    if (canAutoStage("trail-level")) put("trail-level", "1")
                 }
-            } else if (name == "boost-level" || name == "trail-level") {
+            } else if ((name == "boost-level" || name == "trail-level") && !sameValue(setting, current.values[name], normalized)) {
                 val currentPattern = (changes["assist-pattern"] ?: current.values["assist-pattern"])?.toIntOrNull()
-                if (currentPattern != 4 && current.settings.any { it.name == "assist-pattern" }) {
+                if (currentPattern != 4 && canAutoStage("assist-pattern")) {
                     put("assist-pattern", "4")
                 }
             }
@@ -354,7 +365,7 @@ class SessionController(private val backend: AppBackend) {
             && identity.modelSeries == expected.modelSeries) { "The response belongs to a different drive unit." }
         val settings = TuningRules.parseSchema(result["schema"] as? JsonArray ?: error("Missing motor settings schema."),
             identity.modelSlug, result["constraints"] as? JsonObject).map { setting ->
-            if (!identity.masterRouting && requiresMasterRouting(identity.modelSlug, setting.name)) {
+            if (!identity.masterRouting && requiresMasterRouting(identity, setting.name)) {
                 setting.copy(writable = false)
             } else {
                 setting
@@ -369,7 +380,7 @@ class SessionController(private val backend: AppBackend) {
             val setting = schemaByName[name] ?: error("Unknown setting in motor snapshot: $name")
             val raw = (entry as? JsonObject)?.get("value") ?: error("Invalid motor setting value.")
             val value = valueText(raw)
-            if (setting.valueType == "string" || setting.valueType == "date" || value == "unset") value
+            if (setting.valueType == "string" || setting.valueType == "date" || value == "unset" || TuningRules.isCustomLegacyAssistValue(name, value)) value
             else value.toDoubleOrNull()?.let { require(it.isFinite()); formatNumber(it) } ?: error("Invalid numeric setting value.")
         }
         val unavailable = (snapshot["unavailable"] as? JsonObject).orEmpty().mapValues { (name, reason) ->
@@ -391,9 +402,12 @@ class SessionController(private val backend: AppBackend) {
     private fun validBackupName(file: String): Boolean = file.isNotBlank() && file.length <= 255 &&
         file != "." && file != ".." && '/' !in file && '\\' !in file && file.all { it.code >= 32 }
 
-    private fun sameValue(setting: TuningSetting, left: String?, right: String): Boolean =
-        if (setting.valueType == "string" || setting.valueType == "date" || right == "unset") left == right
-        else left?.toDoubleOrNull() == right.toDoubleOrNull()
+    private fun sameValue(setting: TuningSetting, left: String?, right: String): Boolean {
+        if (setting.valueType == "string" || setting.valueType == "date" || right == "unset") return left == right
+        val leftNum = left?.toDoubleOrNull()
+        val rightNum = right.toDoubleOrNull()
+        return if (leftNum != null && rightNum != null) leftNum == rightNum else left == right
+    }
 
     private fun changeCount(count: Int): String = "$count ${if (count == 1) "change" else "changes"}"
 }

@@ -11,6 +11,7 @@ import type { InstrumentState } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
 import type { TuneCategory } from "../../navigation.ts";
 import { TIRE_PRESETS, clampSettingValue, modernTorqueLevels, settingAcceptsValue } from "../../domain/schema.ts";
+import { e8000SettingsSupportDescription } from "../../domain/motorIdentity.ts";
 import {
   SettingsProvider,
   SettingsSection,
@@ -47,18 +48,21 @@ export function TuneView({ state, controller, category, query }: TuneViewProps) 
   const searching = query.trim().length > 0;
   const component = state.identity?.isMotor === false;
   const show = (group: TuneCategory) => searching || category === group;
+  const e8000SupportText = e8000SettingsSupportDescription(
+    state.identity?.modelSlug,
+    state.transport,
+    state.identity?.dcasVersion,
+  );
 
   return (
     <SettingsProvider value={{ state, controller, query }}>
       <div className="w-full flex flex-col gap-6">
-        {["e8000", "e8000-pre41"].includes(state.identity?.modelSlug ?? "") && (category === "geometry" || category === "all" || searching) && (
+        {e8000SupportText && (category === "geometry" || category === "all" || searching) && (
           <Alert status="default" data-testid="e8000-settings-support">
             <Alert.Indicator />
             <Alert.Content>
               <Alert.Title>Available E8000 / E8080 settings</Alert.Title>
-              <Alert.Description>{state.identity?.modelSlug === "e8000"
-                ? "Use Region & assist speed to select Europe (25 km/h) or United States (32 km/h). This changes the market region; an independent speed slider is not available. Region and wheel circumference can be saved wirelessly; lamp settings require a USB connection."
-                : "This firmware supports wheel circumference, mounting angle, and lamp settings. Region-based assist-speed selection requires D4.1.0 or later."}</Alert.Description>
+              <Alert.Description>{e8000SupportText}</Alert.Description>
             </Alert.Content>
           </Alert>
         )}

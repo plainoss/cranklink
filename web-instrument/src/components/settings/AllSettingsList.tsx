@@ -103,11 +103,12 @@ function GenericEditor({ spec, bluetooth, descriptionId }: { spec: EnrichedSetti
   const allChoices = spec.choices.length ? spec.choices : Object.keys(spec.choiceLabels ?? {}).map(Number);
   const choices = offeredChoices(spec.name, allChoices, current === "" ? null : Number(current), bluetooth);
   if (choices.length) {
+    const selectedChoice = choices.some((choice) => String(choice) === current) ? current : null;
     return (
       <OptionSelect
         aria-label={setting.label}
         aria-describedby={descriptionId}
-        value={current === "" ? null : current}
+        value={selectedChoice}
         options={choices.map((choice) => ({ id: String(choice), label: setting.format(choice) }))}
         onChange={(id) => setting.stage(Number(id))}
         isDisabled={setting.isDisabled}

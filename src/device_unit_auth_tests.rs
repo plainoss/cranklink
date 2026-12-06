@@ -199,6 +199,8 @@ fn session(mode: u8) -> (Session, Rc<RefCell<State>>) {
         normal_is_motor: true,
         target_slot: Some(13),
         adapter_supply: false,
+        external_power: false,
+        slave_mode: false,
         unit_auth_attempted: false,
         discovery: DiscoveryState::Fresh,
     };

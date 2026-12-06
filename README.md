@@ -69,7 +69,7 @@ The rest of this page is reference detail. You only need it to check a specific 
 | **DU-EP800** | 4.1.10 – 4.2.0 | Assist tuning, region, wheel size | Preview | Yes² |
 | **DU-EP600, EP801, EP500** (and CRG versions) | 4.4.1 – 4.6.0 | Assist tuning, region, wheel size | Preview | Opt-in¹ |
 | **DU-E5100** | All | Region, assist speed limit, maintenance settings | Preview | Opt-in¹ |
-| **DU-E8000, E8080** | 4.1.0 – 4.10.0 | Assist presets, Boost/Trail levels, region, wheel size | Preview; reading tested on a bike | Opt-in¹ |
+| **DU-E8000, E8080** | 4.1.0 – 4.10.0 | Assist presets, Boost/Trail levels, region (wired SM-PCE02 on 4.9.0+), wheel size (wired SM-PCE02 on 4.9.0+) | Preview; reading tested on a bike | Opt-in¹ |
 | **DU-E7000** | All | Assist presets, Boost/Trail levels, wheel size, mounting angle | Preview | Opt-in¹ |
 | **DU-E6100, E6110, E6180** | All | Assist pattern (Comfort or Sportive), wheel size, mounting angle | Preview | Opt-in¹ |
 | **DU-E6002, E6012** | 3.3.0 and newer | Region (Europe, US, Korea) | Preview | Opt-in¹ |
@@ -81,7 +81,7 @@ The rest of this page is reference detail. You only need it to check a specific 
 - ¹ Command line only, with `--allow-unverified-model`. Not run on hardware.
 - ² Shares the EP800-CRG's identity (`23/00`) and firmware, so the command line accepts it without `--allow-unverified-model`. Not run on hardware.
 
-E7000, E6100 and older E6000-family motors keep their factory region. Which fields appear depends on the motor's firmware; see [settings](docs/settings.md), [market regions](docs/settings.md#market-regions) and [legacy assist tuning](docs/settings.md#legacy-assist-tuning-e8000-e7000-e6100).
+E7000, E6100 and older E6000-family motors keep their factory region. On DU-E8000/E8080 firmware D4.9.0 and newer, market region and wheel circumference writes require a wired SM-PCE02 USB connection (assist tuning remains wireless). Which fields appear depends on the motor's firmware; see [settings](docs/settings.md), [market regions](docs/settings.md#market-regions) and [legacy assist tuning](docs/settings.md#legacy-assist-tuning-e8000-e7000-e6100).
 
 ### Other parts
 

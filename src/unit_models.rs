@@ -1448,6 +1448,7 @@ pub fn read_identification(
     series: u8,
     unit: u8,
 ) -> anyhow::Result<ResolvedModel> {
+    use anyhow::Context as _;
     let entries: Vec<_> = UNIT_MODELS
         .iter()
         .filter(|entry| entry.series == series && entry.unit == unit)
@@ -1462,7 +1463,13 @@ pub fn read_identification(
                 "no verified part identity command for series {series:02X} unit {unit:02X}"
             ),
         };
-        let reply = commands.command(slot, group, command, &[0], response)?;
+        let reply = commands
+            .command(slot, group, command, &[0], response)
+            .with_context(|| {
+                format!(
+                    "component part identity ({group:02X}/{command:02X}) at slot {slot} (series {series:02X}, unit {unit:02X})"
+                )
+            })?;
         anyhow::ensure!(
             !reply.is_empty(),
             "truncated component part identity at slot {slot}"
@@ -1470,7 +1477,13 @@ pub fn read_identification(
         part = Some(reply[0]);
     }
     if entries.iter().any(|entry| entry.model_params.is_some()) {
-        let reply = commands.command(slot, 0x16, 0x7C, &[0], 0x7E)?;
+        let reply = commands
+            .command(slot, 0x16, 0x7C, &[0], 0x7E)
+            .with_context(|| {
+                format!(
+                    "component model discriminator (16/7C) at slot {slot} (series {series:02X}, unit {unit:02X})"
+                )
+            })?;
         anyhow::ensure!(
             reply.len() >= 7,
             "truncated component model discriminator at slot {slot}"
