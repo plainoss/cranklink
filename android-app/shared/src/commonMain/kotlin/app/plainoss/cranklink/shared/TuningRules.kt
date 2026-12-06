@@ -29,22 +29,43 @@ internal object TuningRules {
     private val profile = Regex("profile[12]\\.(?:name|display(?:-oem)?|(?:eco|trail|boost)\\.(?:torque|character|start)(?:-oem)?)")
     private val power = Regex("max-power\\.(?:eco|trail|boost)")
 
+    private val customLegacyAssistRatio = Regex("^custom \\((\\d+)%\\)$")
+
     fun allowedName(name: String): Boolean = name in names || profile.matches(name) || power.matches(name)
+
+    fun parseFirmwareVersion(version: String?): List<Int>? {
+        val text = version?.takeIf { Regex("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+").matches(it) } ?: return null
+        val parts = text.split('.').map { it.toIntOrNull() }
+        return if (parts.size == 4 && parts.all { it != null && it in 0..65535 }) parts.filterNotNull() else null
+    }
+
+    /**
+     * DU-E8000 / DU-E8080 firmware 4.9.0.0 and newer rejects region and wheel-circumference
+     * writes over normal Bluetooth routing, requiring a wired SM-PCE02 USB connection.
+     */
+    fun e8000AllowsNormalBleRegulationWrites(firmwareVersion: String?): Boolean {
+        val version = parseFirmwareVersion(firmwareVersion) ?: return false
+        return version[0] < 4 || (version[0] == 4 && version[1] < 9)
+    }
+
+    /** Custom assist ratio strings returned by legacy E8000/E7000 reads are restored from raw backup bytes. */
+    fun isCustomLegacyAssistValue(name: String, value: String): Boolean {
+        if (name != "boost-level" && name != "trail-level") return false
+        val ratio = customLegacyAssistRatio.matchEntire(value.trim())?.groupValues?.get(1)?.toIntOrNull() ?: return false
+        return ratio in 0..300
+    }
 
     fun parseIdentity(raw: JsonObject): MotorIdentity {
         val series = raw.int("model_series")
         val family = motorModels[series] ?: error("This component is not a supported STEPS drive unit.")
         val slug = if (series == 0x15 || series == 0x12) {
-            val components = raw.stringOrNull("dcas_version")?.takeIf {
-                Regex("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+").matches(it)
-            }?.split('.')
-            val version = components?.map { it.toIntOrNull() }
-            require(version?.size == 4 && version.all { it != null && it in 0..65535 }) {
+            val version = parseFirmwareVersion(raw.stringOrNull("dcas_version"))
+            require(version != null) {
                 "Cannot select ${if (series == 0x12) "E8000" else "E6002"} settings without a valid drive-unit firmware version."
             }
             if (series == 0x12) {
-                if (version[0]!! > 4 || (version[0] == 4 && version[1]!! >= 1)) "e8000" else "e8000-pre41"
-            } else if (version[0]!! > 3 || (version[0] == 3 && version[1]!! >= 3)) "e6002" else "e6002-pre33"
+                if (version[0] > 4 || (version[0] == 4 && version[1] >= 1)) "e8000" else "e8000-pre41"
+            } else if (version[0] > 3 || (version[0] == 3 && version[1] >= 3)) "e6002" else "e6002-pre33"
         } else family
         require(raw.int("model_unit") == 0) { "Only STEPS drive units are supported." }
         require(raw.string("settings_model") == slug) { "The settings list does not match the connected motor." }
@@ -228,6 +249,14 @@ internal object TuningRules {
     }
 
 }
+
+/**
+ * Returns true only when [firmwareVersion] is a valid four-part DU-E8000 firmware version
+ * strictly below 4.9.0.0, which still accepts region and wheel-circumference writes over
+ * normal Bluetooth routing.
+ */
+fun e8000AllowsNormalBleRegulationWrites(firmwareVersion: String?): Boolean =
+    TuningRules.e8000AllowsNormalBleRegulationWrites(firmwareVersion)
 
 internal fun JsonObject.string(name: String): String = stringOrNull(name) ?: error("Missing $name.")
 internal fun JsonObject.stringOrNull(name: String): String? = (this[name] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content

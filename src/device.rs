@@ -212,8 +212,23 @@ pub trait UnitCommands {
     ) -> Result<Vec<u8>>;
 }
 impl UnitCommands for Session {
-    /// Read the component directly: SM-PCE02 does not answer the BLE gateway query.
+    /// Read the component's stock identity, using bus master slot 0's slave
+    /// stock cache (`02/14 -> 02/16`) for non-zero slots when joined in
+    /// SM-PCE02 slave mode.
     fn model_identity(&mut self, slot: u8) -> Result<Vec<u8>> {
+        if self.slave_mode && slot != 0 {
+            let prev = self.target_slot;
+            self.target(0)?;
+            let reply = self.command(0, 2, 0x14, &[slot], 0x16);
+            if let Some(prev_slot) = prev {
+                if prev_slot != 0 {
+                    let _ = self.target(prev_slot);
+                }
+            }
+            let stock = reply?;
+            ensure!(stock.len() >= 3, "truncated slave component stock identity");
+            return Ok(stock);
+        }
         let stock = self.command(slot, 1, 0x1c, &[0], 0x1e)?;
         ensure!(stock.len() >= 2, "truncated component stock identity");
         Ok(vec![slot, stock[0], stock[1]])
@@ -239,6 +254,8 @@ pub struct Session {
     normal_is_motor: bool,
     target_slot: Option<u8>,
     adapter_supply: bool,
+    external_power: bool,
+    slave_mode: bool,
     unit_auth_attempted: bool,
     discovery: DiscoveryState,
 }
@@ -270,6 +287,8 @@ impl Session {
             normal_is_motor: false,
             target_slot: Some(31),
             adapter_supply: true,
+            external_power: false,
+            slave_mode: false,
             unit_auth_attempted: false,
             discovery: DiscoveryState::Fresh,
         }
@@ -290,6 +309,8 @@ impl Session {
             normal_is_motor: false,
             target_slot: None,
             adapter_supply: false,
+            external_power: false,
+            slave_mode: false,
             unit_auth_attempted: false,
             discovery: DiscoveryState::Fresh,
         })
@@ -317,8 +338,18 @@ impl Session {
             ));
         }
     }
+    #[cfg(test)]
     pub(crate) fn normal_pc_slot(&self) -> u8 {
         self.pc_slot
+    }
+    /// SM-PCE02 always writes `0x00` in byte 0 of forwarded control-0x48 USB
+    /// replies, even in normal slave mode where `self.pc_slot` is non-zero.
+    pub(crate) fn reply_slot(&self) -> u8 {
+        if self.slave_mode {
+            0
+        } else {
+            self.pc_slot
+        }
     }
     /// Use a 500 ms write timeout, then restore 100 ms read polling. Neither
     /// transport completion nor a successful flush establishes a device receipt;
@@ -412,6 +443,9 @@ impl Session {
         // select its target again.
         self.discovery = DiscoveryState::ResetIncomplete;
         self.target_slot = None;
+        self.slave_mode = false;
+        self.external_power = false;
+        self.pc_slot = 0;
         self.ack(0x10, &[], 0x30)?;
         sleep(Duration::from_secs(3));
         let p = self.adapter(0x1a, &[1], 0x3a)?;
@@ -453,11 +487,15 @@ impl Session {
             platform::notice("SM-PCE02 adapter power is ready; continuing connection...");
         }
         match state {
-            1 => self.adapter_supply = false,
+            1 => {
+                self.adapter_supply = false;
+                self.external_power = true;
+            }
             2 => {
                 let p = self.adapter(0x1a, &[3], 0x3a)?;
                 ensure!(p.get(1) == Some(&0), "adapter supply rejected");
                 self.adapter_supply = true;
+                self.external_power = false;
                 sleep(Duration::from_secs(1));
             }
             _ => bail!("unknown adapter power state {state}"),
@@ -481,6 +519,8 @@ impl Session {
     /// Request master role and confirm it by readback: normal 20 -> A0|slot,
     /// update 60 -> E0|slot. Low five bits identify this PC, not a model.
     pub fn set_protocol(&mut self, protocol: u8) -> Result<()> {
+        self.slave_mode = false;
+        self.target_slot = None;
         self.ack(3, &[protocol | 0x20], 0x23)?;
         sleep(Duration::from_secs(1));
         let p = self.adapter(4, &[], 0x24)?;
@@ -507,17 +547,23 @@ impl Session {
         params: &[u8],
         response_cmd: u8,
     ) -> Result<Vec<u8>> {
-        let pc_slot = self.pc_slot;
+        let reply_slot = self.reply_slot();
         let mut p = vec![slot, group, command];
         p.extend_from_slice(params);
         let r = self.exchange(0x48, &p, Duration::from_secs(3), |f| {
-            normal_response_matches(f, pc_slot, group, response_cmd)
+            normal_response_matches(f, reply_slot, group, response_cmd)
         })?;
-        ensure!(
-            r.payload[2] == response_cmd,
-            "unit rejected group {group:02X} command {command:02X}: {}",
-            hex::encode(&r.payload)
-        );
+        if r.payload[2] != response_cmd {
+            let detail = if r.payload.get(3..5) == Some(&[0x3a, 0x00]) {
+                " (status 0x003A: write permission or routing requirement not met)"
+            } else {
+                ""
+            };
+            bail!(
+                "unit rejected group {group:02X} command {command:02X}: {}{detail}",
+                hex::encode(&r.payload)
+            );
+        }
         Ok(r.payload[3..].to_vec())
     }
     /// PnP can reassign slots, and a stop sent afterwards would reach whichever
@@ -538,10 +584,52 @@ impl Session {
         );
         Ok(())
     }
+    /// On an externally powered bike with an active E-TUBE bus master (such as
+    /// DU-E8000), join as a normal slave (`0x03 0x00`) so the adapter does not
+    /// collide with the bus master clock. If no active bus master answers
+    /// (`0x23 0x10`), return `Ok(None)` so `discover` falls back to master PnP.
+    fn try_slave_discover(&mut self) -> Result<Option<Vec<u8>>> {
+        self.slave_mode = false;
+        self.target_slot = None;
+        let p = self.adapter(3, &[0x00], 0x23)?;
+        if p.first() == Some(&0x10) {
+            return Ok(None);
+        }
+        ensure!(
+            p.first() == Some(&0),
+            "adapter rejected normal slave mode 03: {}",
+            hex::encode(&p)
+        );
+        sleep(Duration::from_secs(1));
+        let p = self.adapter(4, &[], 0x24)?;
+        let value = *p.first().context("empty protocol reply")?;
+        ensure!(
+            value & 0xe0 == 0x80 && (value & 0x1f) != 0,
+            "wrong normal slave protocol reply {}",
+            hex::encode(&p)
+        );
+        self.pc_slot = value & 0x1f;
+        self.slave_mode = true;
+        self.target(0)?;
+        let p = self.command(0, 1, 0x14, &[0], 0x16)?;
+        ensure!(p.len() >= 6, "invalid connected-unit bitmap length");
+        let mut slots: Vec<u8> = (0..32u8)
+            .filter(|&s| s != self.pc_slot && p[2 + usize::from(s) / 8] & (1 << (s % 8)) != 0)
+            .collect();
+        if !slots.contains(&0) {
+            slots.insert(0, 0);
+        }
+        Ok(Some(slots))
+    }
     pub fn discover(&mut self) -> Result<Vec<u8>> {
         self.require_no_pc_link()?;
         self.require_complete_initialization()?;
         self.discovery = DiscoveryState::Repeated;
+        if self.external_power {
+            if let Some(slots) = self.try_slave_discover()? {
+                return Ok(slots);
+            }
+        }
         self.set_protocol(0)?;
         let p = self.adapter(0x1d, &[0], 0x3d)?;
         ensure!(p.starts_with(&[0, 0]), "PnP rejected");
@@ -570,14 +658,25 @@ impl Session {
     }
     /// No motor PC-link start, key exchange, settings, or boot commands.
     /// A repeated inventory first re-initializes the adapter; see
-    /// `reinitialize_for_unlinked_identity`.
+    /// `reinitialize_for_unlinked_identity`. Optional part/model refinements
+    /// that a component refuses or drops outside PC-link leave its verified
+    /// stock candidates intact rather than aborting the inventory.
     pub fn units(&mut self) -> Result<Vec<UnitIdentity>> {
         self.reinitialize_for_unlinked_identity()?;
         let slots = self.discover()?;
         let mut units = self.inventory_slots(&slots)?;
         for unit in &mut units {
             self.target(unit.slot)?;
-            unit.resolve_name(self)?;
+            if let Err(err) = unit.resolve_name(self) {
+                if is_optional_identity_unavailable(&err) {
+                    platform::notice(&format!(
+                        "Optional identity refinement unavailable for slot {} ({err:#}); retaining stock identity",
+                        unit.slot
+                    ));
+                } else {
+                    return Err(err);
+                }
+            }
         }
         Ok(units)
     }
@@ -589,13 +688,23 @@ impl Session {
     fn inventory_slots(&mut self, slots: &[u8]) -> Result<Vec<UnitIdentity>> {
         let mut units = Vec::new();
         for &slot in slots {
-            self.target(slot)?;
-            let stock = self.command(slot, 1, 0x1c, &[0], 0x1e).with_context(|| {
-                format!("stock identity at slot {slot}; inventory stopped without retry")
-            })?;
-            let mut reply = vec![slot];
-            reply.extend(stock);
-            units.push(UnitIdentity::from_reply(slot, reply)?);
+            if self.slave_mode && slot != 0 {
+                self.target(0)?;
+                let reply = self.command(0, 2, 0x14, &[slot], 0x16).with_context(|| {
+                    format!(
+                        "cached stock identity for slot {slot}; inventory stopped without retry"
+                    )
+                })?;
+                units.push(UnitIdentity::from_reply(slot, reply)?);
+            } else {
+                self.target(slot)?;
+                let stock = self.command(slot, 1, 0x1c, &[0], 0x1e).with_context(|| {
+                    format!("stock identity at slot {slot}; inventory stopped without retry")
+                })?;
+                let mut reply = vec![slot];
+                reply.extend(stock);
+                units.push(UnitIdentity::from_reply(slot, reply)?);
+            }
         }
         Ok(units)
     }
@@ -683,13 +792,12 @@ impl Session {
         let mut discoveries = 0;
         loop {
             discoveries += 1;
-            let slots = self.discover()?;
-            let selected = match slot {
+            let selected = self.discover().and_then(|slots| match slot {
                 Some(slot) => select_motor_slot(&slots, Some(slot)),
                 None => self
                     .inventory_slots(&slots)
                     .and_then(|units| select_current_motor(&units)),
-            };
+            });
             match selected {
                 Ok(slot) => return Ok(AwaitedApplication { slot, discoveries }),
                 Err(e) if discoveries == APPLICATION_RETURN_DISCOVERIES => {
@@ -721,10 +829,11 @@ impl Session {
             };
             let mut units = self.inventory_slots(&named_slots)?;
             for unit in &mut units {
-                if unit
-                    .model_candidates
-                    .iter()
-                    .any(|name| crate::unit_models::name_matches(component, name))
+                if unit.model.is_none()
+                    && unit
+                        .model_candidates
+                        .iter()
+                        .any(|name| crate::unit_models::name_matches(component, name))
                 {
                     self.target(unit.slot)?;
                     unit.resolve_name(self)?;
@@ -768,7 +877,15 @@ impl Session {
             );
         }
         let p = self.adapter(4, &[], 0x24)?;
-        self.pc_slot = p.first().copied().context("short protocol reply")? & 0x1f;
+        let mode = p.first().copied().context("short protocol reply")?;
+        self.pc_slot = mode & 0x1f;
+        if self.slave_mode {
+            ensure!(
+                mode & 0xe0 == 0x80 && self.pc_slot != 0,
+                "lost SM-PCE02 slave link before PC-link start: {}",
+                hex::encode(&p)
+            );
+        }
         self.normal_slot = Some(slot);
         self.normal_is_motor = unit.is_motor();
         self.send(0x48, &[slot, 0x32, 0x10, 1, self.pc_slot, 0, 0])?;
@@ -792,9 +909,9 @@ impl Session {
             }
             self.send(0x48, &[slot, 0x32, 0x30, key[0], key[1], 0, 0])?;
         }
-        let pc_slot = self.pc_slot;
+        let reply_slot = self.reply_slot();
         self.wait(Duration::from_secs(3), |f| {
-            f.control == 0x48 && f.payload.starts_with(&[pc_slot, 0x32, 0x12, 1])
+            f.control == 0x48 && f.payload.starts_with(&[reply_slot, 0x32, 0x12, 1])
         })?;
         self.normal_slot = Some(slot);
         sleep(Duration::from_millis(30));
@@ -896,11 +1013,11 @@ impl Session {
             let mut request = zeroize::Zeroizing::new(vec![slot, 0x16, 0xd8]);
             request.extend_from_slice(&keys.auth_key);
             self.send(0x48, &request)?;
-            let pc = self.pc_slot;
+            let reply_slot = self.reply_slot();
             let mut challenge = zeroize::Zeroizing::new([0u8; 16]);
             for (selector, offset, length) in [(0x16, 0, 6), (0x26, 6, 6), (0x34, 12, 4)] {
                 let reply = self.wait(Duration::from_secs(3), |f| {
-                    normal_response_matches(f, pc, 0x16, 0xda)
+                    normal_response_matches(f, reply_slot, 0x16, 0xda)
                 })?;
                 ensure!(reply.payload.len() == 10 && reply.payload[2..4] == [0xda, selector],
                     "drive-unit authentication challenge rejected, malformed or out of order; no retry");
@@ -915,9 +1032,9 @@ impl Session {
                 sleep(Duration::from_millis(100));
             }
             let reply = self.wait(Duration::from_secs(3), |f| {
-                normal_response_matches(f, pc, 0x16, 0xe2)
+                normal_response_matches(f, reply_slot, 0x16, 0xe2)
             })?;
-            unit_auth::validate_receipt(&reply.payload, pc, 0x16, 0xe2)?;
+            unit_auth::validate_receipt(&reply.payload, reply_slot, 0x16, 0xe2)?;
             Ok(())
         })();
         if result.is_ok() {
@@ -941,11 +1058,11 @@ impl Session {
         let keys = unit_auth::derive_modern(serial, product)?;
         let ciphertext = zeroize::Zeroizing::new(keys.auth_ciphertext());
         self.send_modern_auth_fragments(slot, 0x68, &ciphertext)?;
-        let pc = self.pc_slot;
+        let reply_slot = self.reply_slot();
         let mut challenge = zeroize::Zeroizing::new([0u8; 16]);
         for (selector, offset, length) in [(0x16, 0, 6), (0x26, 6, 6), (0x34, 12, 4)] {
             let reply = self.wait(Duration::from_secs(3), |f| {
-                normal_response_matches(f, pc, 0x33, 0x6a)
+                normal_response_matches(f, reply_slot, 0x33, 0x6a)
             })?;
             ensure!(
                 reply.payload.len() == 10 && reply.payload[2..4] == [0x6a, selector],
@@ -956,9 +1073,9 @@ impl Session {
         let proof = zeroize::Zeroizing::new(keys.challenge_proof(&challenge));
         self.send_modern_auth_fragments(slot, 0x70, &proof)?;
         let reply = self.wait(Duration::from_secs(3), |f| {
-            normal_response_matches(f, pc, 0x33, 0x72)
+            normal_response_matches(f, reply_slot, 0x33, 0x72)
         })?;
-        unit_auth::validate_receipt(&reply.payload, pc, 0x33, 0x72)
+        unit_auth::validate_receipt(&reply.payload, reply_slot, 0x33, 0x72)
     }
     fn send_modern_auth_fragments(
         &mut self,
@@ -979,6 +1096,9 @@ impl Session {
     /// releasing local session state. A transport close alone proves no stop.
     pub fn normal_stop(&mut self) -> Result<()> {
         if let Some(slot) = self.normal_slot {
+            if self.target_slot.is_some_and(|target| target != slot) {
+                self.target(slot)?;
+            }
             let reply = self.command(slot, 0x32, 0x10, &[0, self.pc_slot, 0, 0], 0x12)?;
             ensure!(
                 reply.first() == Some(&0),
@@ -1255,6 +1375,14 @@ pub(crate) fn select_motor_slot(slots: &[u8], selected: Option<u8>) -> Result<u8
     );
     Ok(slots[0])
 }
+fn is_optional_identity_unavailable(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}");
+    text.contains("unit rejected group")
+        || text.contains("device response timeout")
+        || text.contains("no verified part identity command")
+        || text.contains("truncated component part identity")
+        || text.contains("truncated component model discriminator")
+}
 fn normal_response_matches(f: &Frame, pc_slot: u8, group: u8, response_cmd: u8) -> bool {
     f.control == 0x48
         && f.payload.len() >= 3
@@ -1331,6 +1459,8 @@ pub(crate) mod tests {
             normal_is_motor: false,
             target_slot: None,
             adapter_supply: false,
+            external_power: false,
+            slave_mode: false,
             unit_auth_attempted: false,
             discovery: DiscoveryState::Fresh,
         }
@@ -1399,6 +1529,12 @@ pub(crate) mod tests {
                 }
                 (0x1a, [1]) => reply(0x3a, &[1, 0]),
                 (0x1a, [2]) => reply(0x3a, &[2, 1]),
+                (3, [0x00]) => {
+                    // Bench motor has no active bus master; SM-PCE02 reports 0x10.
+                    self.master = false;
+                    self.target = None;
+                    reply(0x23, &[0x10])
+                }
                 (3, [0x20]) => {
                     // A role request invalidates the target selection.
                     self.master = true;
@@ -2246,6 +2382,347 @@ pub(crate) mod tests {
         assert_eq!(p.len(), 70);
         assert_eq!(&p[..6], &[0x83, 2, 0, 0x31, 0x41, 0x59]);
         assert_eq!(&p[67..], &[0x8e, 0xa5, 0x09]);
+    }
+    #[test]
+    fn sm_pce02_slave_mode_discovers_and_authenticates_powered_e8000_bike_without_master_collision()
+    {
+        use crate::ble::unit_auth;
+
+        // Models an externally powered DU-E8000 (slot 0) + SW-M8050-R (13) + RD-M8050-GS (19)
+        // + SW-E8000-L (27) bus where SM-PCE02 joins as slave slot 5 via 0x03 0x00, stamps
+        // byte 0 of every forwarded 0x48 USB reply as 0x00, and panics if the host ever sends
+        // 0x03 0x20 (master mode).
+        struct SlaveBus {
+            pc_slot: u8,
+            slave_joined: bool,
+            target: Option<u8>,
+            next_key: Option<usize>,
+            owner_slot: Option<u8>,
+            serial: [u8; 6],
+            challenge: [u8; 16],
+            proof: [u8; 16],
+            proof_parts: u8,
+            unit_authed: bool,
+            unlinked_16_7c_dropped: u32,
+            unlinked_part_rejected: u32,
+        }
+        impl SlaveBus {
+            fn respond(&mut self, req: &Frame) -> Vec<Frame> {
+                let r = |c: u8, p: &[u8]| vec![frame(c, p)];
+                match (req.control, req.payload.as_slice()) {
+                    (0x10, []) => {
+                        assert!(self.owner_slot.is_none(), "reset during active PC-link");
+                        self.slave_joined = false;
+                        self.target = None;
+                        r(0x30, &[0])
+                    }
+                    (0x1a, [1]) => r(0x3a, &[1, 0]),
+                    (0x1a, [2]) => r(0x3a, &[2, 1]), // External bike battery ON
+                    (3, [0x00]) => {
+                        self.slave_joined = true;
+                        self.target = None;
+                        r(0x23, &[0])
+                    }
+                    (3, [0x20]) => panic!("must not drive master clock on active E8000 bus"),
+                    (4, []) => r(
+                        0x24,
+                        &[if self.slave_joined {
+                            0x80 | self.pc_slot
+                        } else {
+                            0x80
+                        }],
+                    ),
+                    (6, [slot]) => {
+                        assert!(self.slave_joined && *slot != self.pc_slot && *slot < 31);
+                        self.target = Some(*slot);
+                        r(0x26, &[0])
+                    }
+                    (0x48, [slot, body @ ..]) => {
+                        assert_eq!(self.target, Some(*slot), "target must match slot");
+                        // SM-PCE02 always stamps byte 0 of USB 0x48 replies as 0x00.
+                        let bus_reply = |p: &[u8]| vec![frame(0x48, &[&[0u8], p].concat())];
+                        match (*slot, body) {
+                            (0, [1, 0x14, 0]) => {
+                                // Bitmap bits: 0 (E8000), 5 (SM-PCE02), 13, 19, 27.
+                                let mask: u32 = (1 << 0)
+                                    | (1 << self.pc_slot)
+                                    | (1 << 13)
+                                    | (1 << 19)
+                                    | (1 << 27);
+                                let b = mask.to_le_bytes();
+                                bus_reply(&[1, 0x16, 0, 0, b[0], b[1], b[2], b[3]])
+                            }
+                            (0, [1, 0x1c, 0]) => bus_reply(&[1, 0x1e, 0x12, 0x00]),
+                            (0, [2, 0x14, 13]) => {
+                                bus_reply(&[2, 0x16, 13, 0x10, 0x01, 113, 0, 0, 0])
+                            }
+                            (0, [2, 0x14, 19]) => {
+                                bus_reply(&[2, 0x16, 19, 0x10, 0x04, 113, 0, 0, 0])
+                            }
+                            (0, [2, 0x14, 27]) => {
+                                bus_reply(&[2, 0x16, 27, 0x12, 0x01, 113, 0, 0, 0])
+                            }
+                            // DU-E8000 silently drops unlinked 16/7C; answers once PC-link is active.
+                            (0, [0x16, 0x7c, 0]) if self.owner_slot.is_none() => {
+                                self.unlinked_16_7c_dropped += 1;
+                                Vec::new()
+                            }
+                            (0, [0x16, 0x7c, 0]) => bus_reply(&[0x16, 0x7e, 0, 0, 0, 0, 0, 0, 0]),
+                            // Classic switches/derailleurs reject unlinked part queries with 0x003A.
+                            (13 | 27, [4, 0x0c, 0]) => {
+                                self.unlinked_part_rejected += 1;
+                                bus_reply(&[4, 0x0f, 0x3a, 0x00])
+                            }
+                            (19, [0x32, 0x9c, 0]) => {
+                                self.unlinked_part_rejected += 1;
+                                bus_reply(&[0x32, 0x9f, 0x3a, 0x00])
+                            }
+                            (0, [0x32, 0x10, 1, owner, 0, 0]) => {
+                                assert_eq!(*owner, self.pc_slot, "32/10 start must send pc_slot");
+                                self.next_key = Some(0);
+                                Vec::new()
+                            }
+                            (0, [0x32, 0x30, a, b, 0, 0]) => {
+                                let i = self.next_key.take().expect("key before start");
+                                assert_eq!([*a, *b], PC_LINK_KEYS[i]);
+                                if i + 1 < PC_LINK_KEYS.len() {
+                                    self.next_key = Some(i + 1);
+                                    return Vec::new();
+                                }
+                                self.owner_slot = Some(self.pc_slot);
+                                bus_reply(&[0x32, 0x12, 1, self.pc_slot, 0xff, 0xff])
+                            }
+                            (0, [0x32, 0x10, 0, owner, 0, 0]) => {
+                                assert_eq!(*owner, self.pc_slot, "32/10 stop must send pc_slot");
+                                self.owner_slot = None;
+                                self.unit_authed = false;
+                                bus_reply(&[0x32, 0x12, 0])
+                            }
+                            (0, [1, 0x2c, 0]) if self.owner_slot == Some(self.pc_slot) => {
+                                bus_reply(&[1, 0x2e, 0x4a, 0, 0]) // 4.10.0.0
+                            }
+                            (0, [1, 0x84, 1]) if self.owner_slot == Some(self.pc_slot) => {
+                                bus_reply(&[1, 0x86, 0x49, 4, 0]) // 4.9.4.0
+                            }
+                            (0, [1, 0x3c, 0]) if self.owner_slot == Some(self.pc_slot) => {
+                                let mut out = vec![1, 0x3e];
+                                out.extend_from_slice(&self.serial);
+                                out.push(0xff);
+                                bus_reply(&out)
+                            }
+                            (0, [0x16, 0xd8, key @ ..])
+                                if self.owner_slot == Some(self.pc_slot) =>
+                            {
+                                let derived = unit_auth::derive(&self.serial);
+                                assert_eq!(key, derived.auth_key);
+                                self.proof_parts = 0;
+                                let c = self.challenge;
+                                vec![
+                                    frame(
+                                        0x48,
+                                        &[0, 0x16, 0xda, 0x16, c[0], c[1], c[2], c[3], c[4], c[5]],
+                                    ),
+                                    frame(
+                                        0x48,
+                                        &[
+                                            0, 0x16, 0xda, 0x26, c[6], c[7], c[8], c[9], c[10],
+                                            c[11],
+                                        ],
+                                    ),
+                                    frame(
+                                        0x48,
+                                        &[
+                                            0, 0x16, 0xda, 0x34, c[12], c[13], c[14], c[15], 0xff,
+                                            0xff,
+                                        ],
+                                    ),
+                                ]
+                            }
+                            (0, [0x16, 0xe0, sel, rest @ ..])
+                                if self.owner_slot == Some(self.pc_slot) =>
+                            {
+                                match *sel {
+                                    0x16 => {
+                                        self.proof[0..6].copy_from_slice(&rest[..6]);
+                                        self.proof_parts |= 1;
+                                        Vec::new()
+                                    }
+                                    0x26 => {
+                                        self.proof[6..12].copy_from_slice(&rest[..6]);
+                                        self.proof_parts |= 2;
+                                        Vec::new()
+                                    }
+                                    0x34 => {
+                                        self.proof[12..16].copy_from_slice(&rest[..4]);
+                                        self.proof_parts |= 4;
+                                        assert_eq!(self.proof_parts, 7);
+                                        let expected = unit_auth::encrypt_challenge(
+                                            &unit_auth::derive(&self.serial),
+                                            &self.challenge,
+                                        );
+                                        assert_eq!(self.proof, expected);
+                                        self.unit_authed = true;
+                                        bus_reply(&[0x16, 0xe2, 0xff, 0xff, 0xff, 0xff])
+                                    }
+                                    _ => panic!("unexpected auth selector {sel:02x}"),
+                                }
+                            }
+                            (0, [0x35, 0x00, ..])
+                                if self.owner_slot == Some(self.pc_slot) && self.unit_authed =>
+                            {
+                                bus_reply(&[0x35, 0x02, 0xc8, 0x08, 0, 0])
+                            }
+                            _ => panic!("unexpected slave bus frame slot={slot} body={body:02x?}"),
+                        }
+                    }
+                    _ => panic!("unexpected slave adapter request {req:02x?}"),
+                }
+            }
+        }
+        struct SlavePort {
+            bus: std::rc::Rc<std::cell::RefCell<SlaveBus>>,
+            decoder: Decoder,
+            pending: VecDeque<u8>,
+        }
+        impl Read for SlavePort {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                let n = bytes.len().min(self.pending.len());
+                for b in &mut bytes[..n] {
+                    *b = self.pending.pop_front().unwrap();
+                }
+                Ok(n)
+            }
+        }
+        impl Write for SlavePort {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                for req in self.decoder.feed(bytes) {
+                    for reply in self.bus.borrow_mut().respond(&req.unwrap()) {
+                        self.pending
+                            .extend(protocol::encode(reply.control, &reply.payload));
+                    }
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Port for SlavePort {
+            fn set_timeout(&mut self, _: Duration) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bus = std::rc::Rc::new(std::cell::RefCell::new(SlaveBus {
+            pc_slot: 5,
+            slave_joined: false,
+            target: None,
+            next_key: None,
+            owner_slot: None,
+            serial: [0x27, 0x3d, 0x62, 0x85, 0xc7, 0x4d],
+            challenge: [0x11; 16],
+            proof: [0; 16],
+            proof_parts: 0,
+            unit_authed: false,
+            unlinked_16_7c_dropped: 0,
+            unlinked_part_rejected: 0,
+        }));
+        let mut session = session_over(Box::new(SlavePort {
+            bus: std::rc::Rc::clone(&bus),
+            decoder: Decoder::default(),
+            pending: VecDeque::new(),
+        }));
+
+        let power = session.initialize().unwrap();
+        assert_eq!(power.raw_state, 1);
+        assert!(!power.adapter_supply);
+
+        let units = session.units().unwrap();
+        assert!(session.slave_mode);
+        assert_eq!(session.normal_pc_slot(), 5);
+        assert_eq!(
+            units.iter().map(|u| u.slot).collect::<Vec<_>>(),
+            vec![0, 13, 19, 27]
+        );
+        assert_eq!(units[0].model_candidates, vec!["DU-E8000", "DU-E8080"]);
+        assert_eq!(units[1].model_candidates, vec!["SW-M8050-L", "SW-M8050-R"]);
+        assert_eq!(units[2].model, Some("RD-M8050-GS"));
+        assert_eq!(units[3].model, Some("SW-E8000-L"));
+        assert_eq!(bus.borrow().unlinked_16_7c_dropped, 1);
+        assert_eq!(bus.borrow().unlinked_part_rejected, 3);
+
+        // Selecting slot 0 opens PC-link with pc_slot=5, reads 16/7C & versions inside PC-link,
+        // authenticates legacy regulation writes, writes 35/00, and cleanly stops PC-link.
+        let probe = session.probe_component(Some(0), None).unwrap();
+        assert_eq!(probe.identity.slot, 0);
+        assert_eq!(probe.identity.dcas_version, "4.10.0.0");
+        assert_eq!(probe.identity.rx_version, "4.9.4.0");
+        assert_eq!(probe.serial, "273d6285c74d");
+        let auth = session.authenticate_unit_settings("273d6285c74d").unwrap();
+        assert_eq!(auth["unit_authentication_receipt"], true);
+        let reply = session
+            .command(0, 0x35, 0x00, &[0xc8, 0x08, 0, 0], 0x02)
+            .unwrap();
+        assert_eq!(reply, [0xc8, 0x08, 0, 0]);
+        // Non-zero component stock identity reads in slave mode query slot 0's 02/14 cache
+        // and restore the prior target_slot afterwards.
+        session.target(19).unwrap();
+        assert_eq!(
+            UnitCommands::model_identity(&mut session, 19).unwrap(),
+            vec![19, 0x10, 0x04, 0x71, 0, 0, 0]
+        );
+        assert_eq!(session.target_slot, Some(19));
+        session.normal_stop().unwrap();
+        assert!(bus.borrow().owner_slot.is_none());
+    }
+    #[test]
+    fn sm_pce02_slave_discover_fallback_and_rejection_keep_clean_state() {
+        // 1. 03 00 -> 23 10 (no active bus master) falls back to normal master PnP.
+        let (mut session, steps) = scripted(vec![
+            (frame(3, &[0x00]), frame(0x23, &[0x10])),
+            (frame(3, &[0x20]), frame(0x23, &[0x00])),
+            (frame(4, &[]), frame(0x24, &[0xa0])),
+            (frame(0x1d, &[0]), frame(0x3d, &[0, 0])),
+            (frame(0x1b, &[]), frame(0x3b, &[0x01, 0, 0, 0])),
+        ]);
+        session.external_power = true;
+        session.slave_mode = true;
+        assert_eq!(session.discover().unwrap(), vec![0]);
+        assert!(!session.slave_mode);
+        assert_eq!(session.normal_pc_slot(), 0);
+        assert!(steps.borrow().is_empty());
+
+        // 2. 24 80 (pc_slot == 0) is rejected and clears stale slave_mode.
+        let (mut session, steps) = scripted(vec![
+            (frame(3, &[0x00]), frame(0x23, &[0x00])),
+            (frame(4, &[]), frame(0x24, &[0x80])),
+        ]);
+        session.external_power = true;
+        session.slave_mode = true;
+        assert!(session.discover().is_err());
+        assert!(!session.slave_mode);
+        assert!(steps.borrow().is_empty());
+
+        // 3. Unexpected 23 01 status fails without falling back to master PnP.
+        let (mut session, steps) = scripted(vec![(frame(3, &[0x00]), frame(0x23, &[0x01]))]);
+        session.external_power = true;
+        session.slave_mode = true;
+        assert!(session.discover().is_err());
+        assert!(!session.slave_mode);
+        assert!(steps.borrow().is_empty());
+    }
+    #[test]
+    fn wired_command_rejection_explains_status_003a() {
+        let (mut session, steps) = scripted(vec![(
+            frame(0x48, &[0, 0x35, 0x00, 0xc8, 0x08, 0, 0]),
+            frame(0x48, &[0, 0x35, 0x03, 0x3a, 0x00, 0, 0]),
+        )]);
+        let err = session
+            .command(0, 0x35, 0x00, &[0xc8, 0x08, 0, 0], 0x02)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("status 0x003A"), "{err}");
+        assert!(steps.borrow().is_empty());
     }
 }
 

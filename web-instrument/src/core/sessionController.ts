@@ -22,7 +22,14 @@ import type {
 import { enrichSchema, destinationForSpeed, destinationSpeedRange, settingAcceptsValue } from "../domain/schema.ts";
 import { formatValue, formatSetting, isRegulatedSetting, listText, settingLabel, unwritableValues } from "../domain/settingFormat.ts";
 import { isFlashCritical, isLinkLost } from "../domain/errors.ts";
-import { CATALOG_NAME, detectDeviceIdentity, isMotorStock, isModernModel } from "../domain/motorIdentity.ts";
+import {
+  CATALOG_NAME,
+  detectDeviceIdentity,
+  e8000AllowsNormalBleRegulationWrites,
+  isMotorStock,
+  isModernModel,
+  parseFirmwareVersion,
+} from "../domain/motorIdentity.ts";
 import {
   classifyFirmwareRole,
   evaluateCompanionPair,
@@ -906,18 +913,22 @@ export class SessionController {
         stage("speed-limit", Math.min(range.max, Math.max(range.min, speed)));
       }
     } else if (model === "e8000" || model === "e7000") {
+      const canAutoStage = (key: string) => {
+        const target = this.state.schema.find((s) => s.name === key);
+        return Boolean(target && !target.read_only && this.state.liveValues[key] && !this.state.unavailableValues[key]);
+      };
       if (name === "assist-pattern") {
         const p = Number(value);
         if (p === 2) {
-          if (this.state.schema.some((s) => s.name === "boost-level")) stage("boost-level", 2);
-          if (this.state.schema.some((s) => s.name === "trail-level")) stage("trail-level", 0);
+          if (canAutoStage("boost-level")) stage("boost-level", 2);
+          if (canAutoStage("trail-level")) stage("trail-level", 0);
         } else if (p === 3) {
-          if (this.state.schema.some((s) => s.name === "boost-level")) stage("boost-level", 1);
-          if (this.state.schema.some((s) => s.name === "trail-level")) stage("trail-level", 1);
+          if (canAutoStage("boost-level")) stage("boost-level", 1);
+          if (canAutoStage("trail-level")) stage("trail-level", 1);
         }
       } else if (name === "boost-level" || name === "trail-level") {
         const currentPattern = Number(nextStaged["assist-pattern"] ?? this.state.liveValues["assist-pattern"]?.value);
-        if (currentPattern !== 4 && this.state.schema.some((s) => s.name === "assist-pattern")) {
+        if (currentPattern !== 4 && canAutoStage("assist-pattern")) {
           stage("assist-pattern", 4);
         }
       }
@@ -1227,13 +1238,23 @@ export class SessionController {
   private requireWriteRouting(kind: "save" | "restore", names: unknown[]): void {
     if (this.state.transport !== "ble" || !this.state.identity?.isMotor
         || this.bluetoothSessionFlags() !== "--ble-master=normal ") return;
-    const isE8000 = ["e8000", "e8000-pre41"].includes(this.state.identity!.modelSlug);
+    const identity = this.state.identity!;
+    const isE8000 = ["e8000", "e8000-pre41"].includes(identity.modelSlug);
+    const e8000AllowsReg = isE8000 && e8000AllowsNormalBleRegulationWrites(identity.dcasVersion);
     const masterSetting = names.find((name) => typeof name === "string"
       && ["destination", "tire-circumference", "lamp", "lighting-time"].includes(name)
-      && !(isE8000 && ["destination", "tire-circumference"].includes(name)));
+      && !(e8000AllowsReg && ["destination", "tire-circumference"].includes(name)));
     if (masterSetting) {
+      const label = settingLabel(this.state.schema, String(masterSetting));
+      if (isE8000 && ["destination", "tire-circumference"].includes(String(masterSetting))) {
+        const reason = parseFirmwareVersion(identity.dcasVersion)
+          ? `on DU-E8000 firmware 4.9.0 or newer (${identity.dcasVersion} detected)`
+          : "without a verified DU-E8000 firmware version below 4.9.0";
+        this.refuse(kind,
+          `${label} cannot be changed over Bluetooth ${reason} and requires a USB connection on this bike. Connect using a wired SM-PCE02 USB adapter instead.`);
+      }
       this.refuse(kind,
-        `${settingLabel(this.state.schema, String(masterSetting))} requires a USB connection on this bike. Please connect using a USB PCE cable to modify ${settingLabel(this.state.schema, String(masterSetting))}.`);
+        `${label} requires a USB connection on this bike. Please connect using a USB PCE cable to modify ${label}.`);
     }
   }
 

@@ -109,6 +109,12 @@ pub fn settings_for_motor(
     })
 }
 
+/// Whether DU-E8000/DU-E8080 firmware accepts regulation writes over normal BLE
+/// routing. Firmware 4.9.0.0 and newer require a wired SM-PCE02 connection.
+pub fn e8000_allows_normal_ble_regulation_writes(firmware: &str) -> bool {
+    firmware_version(firmware).is_ok_and(|version| version < [4, 9, 0, 0])
+}
+
 fn firmware_version(firmware: &str) -> Result<[u16; 4]> {
     let components = firmware
         .split('.')
@@ -288,6 +294,31 @@ mod tests {
             (0x15, 1, &[0, 0x20, 0, 0, 0, 0, 0][..]),
         ] {
             assert!(for_motor_params(series, unit, params).is_err());
+        }
+    }
+
+    #[test]
+    fn e8000_normal_ble_regulation_writes_stop_at_4_9_0_0() {
+        for allowed in ["4.0.0.0", "4.6.0.0", "4.8.0.0", "4.8.99.0"] {
+            assert!(
+                e8000_allows_normal_ble_regulation_writes(allowed),
+                "{allowed} should be allowed"
+            );
+        }
+        for refused in [
+            "4.9.0.0",
+            "4.9.0.1",
+            "4.10.0.0",
+            "5.0.0.0",
+            "",
+            "4.8",
+            "4.8.0.x",
+            "4.8.0.0.1",
+        ] {
+            assert!(
+                !e8000_allows_normal_ble_regulation_writes(refused),
+                "{refused} should be refused"
+            );
         }
     }
 }

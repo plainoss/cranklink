@@ -126,6 +126,17 @@ function fitsDestination(model: string | undefined, name: string, value: number,
   return !name.startsWith("max-power.") || destination !== 3 || value <= 400;
 }
 
+const LEGACY_CUSTOM_ASSIST_RATIO = /^custom \((\d+)%\)$/;
+
+/** Custom assist ratio strings returned by legacy E8000/E7000 reads are restored from raw backup bytes. */
+function isRestorableCustomAssist(name: string, value: Value): boolean {
+  if ((name !== "boost-level" && name !== "trail-level") || typeof value !== "string") return false;
+  const match = value.trim().match(LEGACY_CUSTOM_ASSIST_RATIO);
+  if (!match) return false;
+  const ratio = Number(match[1]);
+  return Number.isInteger(ratio) && ratio >= 0 && ratio <= 300;
+}
+
 /**
  * "Label (value)" for each value cranklink could not write back, as a restore
  * would: outside the setting's range, step or choices, or unset where the
@@ -146,7 +157,9 @@ export function unwritableValues(schema: EnrichedSetting[], values: ReadonlyArra
     if (!spec || value === undefined) return [];
     const writable = value === null || value === ""
       ? spec.nullable
-      : (spec.value_type !== "number" && spec.value_type !== "enum") || settingAcceptsValue(spec, Number(value));
+      : isRestorableCustomAssist(name, value)
+        || (spec.value_type !== "number" && spec.value_type !== "enum")
+        || settingAcceptsValue(spec, Number(value));
     const inRegion = !region || (name === "destination"
       ? live.every(([other, entry]) => changed.has(other) || fits(other, number(entry?.value), number(value)))
       : fits(name, number(value), destination));

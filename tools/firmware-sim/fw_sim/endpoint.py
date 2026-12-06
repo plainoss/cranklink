@@ -55,6 +55,8 @@ class Endpoint:
             require(payload in (b'\x01',b'\x02'), 'unsupported power operation')
             return [(0x3A,b'\x02\x01' if payload==b'\x02' else b'\x01\x00')]
         if control == 3:
+            if payload == b'\x00':
+                return [(0x23, b'\x10')]
             require(payload == b'\x20', 'only normal protocol supported')
             return [(0x23,b'\x00')]
         if control == 4: return [(0x24,b'\xa0')]

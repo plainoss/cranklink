@@ -269,6 +269,26 @@ behavior; this is not a GATT/motor topology profile and does not validate the
 reported bike's master connection. The interpreter additionally supports handy
 address writeback, preserving strict memory traps.
 
+Separate isolated DU-E8000 D4.10.0 and D4.6.0 probes (`fw_sim/legacy_motor.py`)
+execute unchanged MN101 command dispatch, session-owner checks, settings
+handlers, NVM staging and reply builders against exact SHA-256-pinned images:
+
+```sh
+CRANKLINK_DU_E8000_IMAGE=/path/to/DUE8000-D.4.10.0.dat.decoded.bin \
+CRANKLINK_DU_E8000_460_IMAGE=/path/to/DUE8000-D.4.6.0.dat.decoded.bin \
+  python3 -m unittest discover -s tools/firmware-sim -p 'test_legacy_motor.py'
+```
+
+The D4.10.0 probe reproduces `0x003A` rejection (including the observed shared
+reply-buffer trailing bytes) when `35/00` (`tire-circumference`) or `16/A8`
+(`destination`) arrives from the display's slot, acceptance and GET readback
+when sent from a separate PCE bus slot, silent dropping of unlinked `16/7C`
+versus linked `16/7E`, and custom assist ratio persistence (`230%` Boost, `100%`
+Trail) across `16/80` preset writes. The D4.6.0 probe confirms that `35/00` and
+`16/A8` succeed from the display slot prior to D4.9.0. Frame transmission, delay
+stubs, inter-MCU queueing and physical NVM commit/status remain explicit
+modeled boundaries.
+
 The archived [motor inventory](../tools/firmware-sim/inventory-motors.json) and [display inventory](../tools/firmware-sim/inventory-displays.json) record the remaining local coverage gaps. They do not represent every published device/version. Broad support is the target; add a hash-pinned CPU/memory/ABI profile and execute the matrix before extending the support table. New processor families also need a suitable execution backend. SC-EN500/600/610, SC-E8000, SC-M9050, SC-MT800 and unprofiled variants are currently rejected.
 
 ### Older-family region storage

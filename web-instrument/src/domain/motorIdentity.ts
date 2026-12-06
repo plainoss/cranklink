@@ -1,4 +1,4 @@
-import type { DeviceIdentity, MotorModel, SettingsModel } from "../types.ts";
+import type { DeviceIdentity, MotorModel, SettingsModel, TransportType } from "../types.ts";
 
 const MODELS: Record<number, { slug: MotorModel; name: string }> = {
   0x08: { slug: "e6000", name: "E6000 family" },
@@ -17,6 +17,53 @@ const MODELS: Record<number, { slug: MotorModel; name: string }> = {
 
 export function isMotorStock(series: number, unit: number): boolean {
   return unit === 0 && MODELS[series] !== undefined;
+}
+
+/** Parse a four-part dotted numeric firmware version (`major.minor.patch.build`). */
+export function parseFirmwareVersion(version: unknown): [number, number, number, number] | null {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+\.\d+$/.test(version)) return null;
+  const parts = version.split(".").map(Number);
+  if (parts.length !== 4 || !parts.every((part) => Number.isSafeInteger(part) && part >= 0 && part <= 65535)) {
+    return null;
+  }
+  return parts as [number, number, number, number];
+}
+
+/**
+ * DU-E8000 / DU-E8080 firmware 4.9.0.0 and newer rejects region and wheel-circumference
+ * writes over normal Bluetooth routing, requiring a wired SM-PCE02 USB connection.
+ * Returns true only when a valid four-part version strictly below 4.9.0.0 is detected.
+ */
+export function e8000AllowsNormalBleRegulationWrites(dcasVersion: string | undefined): boolean {
+  const version = parseFirmwareVersion(dcasVersion);
+  if (!version) return false;
+  return version[0] < 4 || (version[0] === 4 && version[1] < 9);
+}
+
+/** Operator-facing guidance for the DU-E8000 / DU-E8080 settings support banner. */
+export function e8000SettingsSupportDescription(
+  modelSlug: string | undefined,
+  transport: TransportType | null,
+  dcasVersion: string | undefined,
+): string | null {
+  const wired = transport === "usb" || transport === "serial";
+  if (modelSlug === "e8000") {
+    const base = "Use Region & assist speed to select Europe (25 km/h) or United States (32 km/h). This changes the market region; an independent speed slider is not available.";
+    if (wired) {
+      return `${base} Region, wheel circumference, assist tuning, and lamp settings can be saved over this USB connection.`;
+    }
+    if (e8000AllowsNormalBleRegulationWrites(dcasVersion)) {
+      return `${base} Region, wheel circumference, and assist tuning can be saved wirelessly; lamp settings require a wired USB (SM-PCE02) connection.`;
+    }
+    return `${base} On firmware 4.9.0 or newer, region, wheel circumference, and lamp settings require a wired USB (SM-PCE02) connection; assist tuning can still be saved wirelessly.`;
+  }
+  if (modelSlug === "e8000-pre41") {
+    if (wired) {
+      return "This firmware supports wheel circumference, mounting angle, and lamp settings over this USB connection. Region-based assist-speed selection requires D4.1.0 or later.";
+    }
+    return "This firmware supports wheel circumference, mounting angle, and lamp settings. Region-based assist-speed selection requires D4.1.0 or later. Wheel circumference can be saved wirelessly; lamp settings require a wired USB (SM-PCE02) connection.";
+  }
+  return null;
 }
 
 /** Catalogued model names, e.g. ST-6870-L or SW-M8150-R/IR; never contain quotes. */
@@ -52,9 +99,8 @@ export function detectMotorIdentity(parsed: { model_series?: number; model_unit?
   }
   let modelSlug = model.slug;
   if (parsed.model_series === 0x15 || parsed.model_series === 0x12) {
-    const version = typeof parsed.dcas_version === "string" && /^\d+\.\d+\.\d+\.\d+$/.test(parsed.dcas_version)
-      ? parsed.dcas_version.split(".").map(Number) : null;
-    if (!version || !version.every(Number.isSafeInteger)) {
+    const version = parseFirmwareVersion(parsed.dcas_version);
+    if (!version) {
       throw new Error(`Cannot select ${parsed.model_series === 0x12 ? "E8000" : "E6002"} settings without a valid drive-unit firmware version.`);
     }
     modelSlug = parsed.model_series === 0x12

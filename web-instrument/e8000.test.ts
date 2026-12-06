@@ -2,20 +2,39 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { SessionController } from "./src/core/sessionController.ts";
-import { detectMotorIdentity } from "./src/domain/motorIdentity.ts";
+import {
+  detectMotorIdentity,
+  e8000AllowsNormalBleRegulationWrites,
+  e8000SettingsSupportDescription,
+} from "./src/domain/motorIdentity.ts";
 import { enrichSchema } from "./src/domain/schema.ts";
+import { formatValue, unwritableValues } from "./src/domain/settingFormat.ts";
+import { describeFailure, userFacingError } from "./src/domain/errors.ts";
 
 const rawSchema = (model: "e8000" | "e8000-pre41") => JSON.parse(fs.readFileSync(new URL(`./schemas/${model}.json`, import.meta.url), "utf8"));
 
-function connected(transport: "usb" | "ble", normal = false) {
+function connected(transport: "usb" | "ble", normal = false, dcasVersion = "4.6.0.0") {
   (globalThis as any).window = globalThis;
   const controller = new SessionController();
   const files = new Map<string, Uint8Array>();
   const commands: string[] = [];
   let region = 0;
   let circumference = 2100;
-  const identity = { slot: 13, model_series: 0x12, model_unit: 0, model_name: "DU-E8000", settings_model: "e8000", dcas_version: "4.6.0.0", rx_version: "4.6.0.0", serial: "010203040506" };
-  const snapshot = () => ({ identity, values: { destination: { value: region, raw: `01${region === 0 ? "00" : "01"}ffff` }, "tire-circumference": { value: circumference, raw: "0000" } }, unavailable: {} });
+  let assistPattern = 2;
+  let boostLevel: number | string = 2;
+  let trailLevel: number | string = 0;
+  const identity = { slot: 13, model_series: 0x12, model_unit: 0, model_name: "DU-E8000", settings_model: "e8000", dcas_version: dcasVersion, rx_version: "4.6.0.0", serial: "010203040506" };
+  const snapshot = () => ({
+    identity,
+    values: {
+      destination: { value: region, raw: `01${region === 0 ? "00" : "01"}ffff` },
+      "tire-circumference": { value: circumference, raw: "0000" },
+      "assist-pattern": { value: assistPattern, raw: `0${assistPattern}` },
+      "boost-level": { value: boostLevel, raw: "032c0146f401" },
+      "trail-level": { value: trailLevel, raw: "02460046f401" },
+    },
+    unavailable: {},
+  });
   controller.attachTerminal({
     setPasskeyPrompt() {},
     status: () => ({ ready: true, busy: false, usbSelected: transport === "usb", transport }),
@@ -31,10 +50,17 @@ function connected(transport: "usb" | "ble", normal = false) {
         const plan = JSON.parse(new TextDecoder().decode(files.get(planPath)));
         const results = plan.map((operation: any) => {
           const name = operation.op === "restore" ? JSON.parse(new TextDecoder().decode(files.get(operation.file))).setting : operation.name;
-          assert.ok(["destination", "tire-circumference"].includes(name));
-          const before = name === "destination" ? region : circumference;
+          assert.ok(["destination", "tire-circumference", "assist-pattern", "boost-level", "trail-level"].includes(name));
+          const before = name === "destination" ? region
+            : name === "tire-circumference" ? circumference
+            : name === "assist-pattern" ? assistPattern
+            : name === "boost-level" ? boostLevel : trailLevel;
           const after = operation.op === "restore" ? JSON.parse(new TextDecoder().decode(files.get(operation.file))).before : Number(operation.value);
-          if (name === "destination") region = after; else circumference = after;
+          if (name === "destination") region = after;
+          else if (name === "tire-circumference") circumference = after;
+          else if (name === "assist-pattern") assistPattern = after;
+          else if (name === "boost-level") boostLevel = after;
+          else trailLevel = after;
           return { setting: name, before, after };
         });
         print({ completed: results.length, results });
@@ -43,7 +69,7 @@ function connected(transport: "usb" | "ble", normal = false) {
     },
   });
   (controller as any).update({ phase: "ready", transport, bluetoothSystem: "steps", bluetoothMasterSeries: normal ? 0x12 : null,
-    identity: { ...detectMotorIdentity(identity), slot: 13, serial: identity.serial, isMotor: true, modelSeries: 0x12, modelUnit: 0, dcasVersion: "4.6.0.0", rxVersion: "4.6.0.0" },
+    identity: { ...detectMotorIdentity(identity), slot: 13, serial: identity.serial, isMotor: true, modelSeries: 0x12, modelUnit: 0, dcasVersion, rxVersion: "4.6.0.0" },
     schema: enrichSchema(rawSchema("e8000"), "e8000"), liveValues: snapshot().values });
   return { controller, files, commands };
 }
@@ -80,9 +106,9 @@ describe("E8000 region-based assist speed", () => {
     }
   });
 
-  it("allows E8000 region and wheel saves/restores while retaining normal routing automatically", async () => {
+  it("allows E8000 < 4.9.0 region and wheel saves/restores while retaining normal routing automatically", async () => {
     for (const name of ["destination", "tire-circumference"]) {
-      const h = connected("ble", true);
+      const h = connected("ble", true, "4.8.0.0");
       const value = name === "destination" ? 1 : 2200;
       h.controller.stageParameter(name, value);
       await h.controller.commitStagedBatch();
@@ -96,8 +122,44 @@ describe("E8000 region-based assist speed", () => {
     }
   });
 
+  it("refuses E8000 >= 4.9.0 region and wheel writes over normal BLE while permitting assist tuning and USB", async () => {
+    assert.equal(e8000AllowsNormalBleRegulationWrites("4.8.0.0"), true);
+    assert.equal(e8000AllowsNormalBleRegulationWrites("4.9.0.0"), false);
+    assert.equal(e8000AllowsNormalBleRegulationWrites("4.10.0.0"), false);
+    assert.equal(e8000AllowsNormalBleRegulationWrites(undefined), false);
+
+    assert.match(e8000SettingsSupportDescription("e8000", "ble", "4.8.0.0")!, /saved wirelessly/);
+    assert.match(e8000SettingsSupportDescription("e8000", "ble", "4.10.0.0")!, /firmware 4\.9\.0 or newer.*SM-PCE02.*assist tuning can still be saved wirelessly/i);
+    assert.match(e8000SettingsSupportDescription("e8000", "usb", "4.10.0.0")!, /saved over this USB connection/);
+
+    for (const version of ["4.9.0.0", "4.10.0.0"]) {
+      const h = connected("ble", true, version);
+      for (const name of ["destination", "tire-circumference"] as const) {
+        h.controller.stageParameter(name, name === "destination" ? 1 : 2200);
+        await assert.rejects(() => h.controller.commitStagedBatch(), /firmware 4\.9\.0 or newer.*SM-PCE02/i);
+        h.controller.discardAllStaged();
+      }
+      assert.equal(h.commands.length, 0, "must refuse before sending any CLI write command");
+
+      // Assist tuning still works over normal BLE on 4.10.0.0.
+      h.controller.stageParameter("assist-pattern", 3);
+      await h.controller.commitStagedBatch();
+      assert.equal(h.controller.getState().liveValues["assist-pattern"].value, 3);
+      assert.equal(h.controller.getState().liveValues["boost-level"].value, 1);
+      assert.equal(h.controller.getState().liveValues["trail-level"].value, 1);
+    }
+
+    // Over USB, DU-E8000 4.10.0.0 saves destination and tire-circumference cleanly.
+    const wired = connected("usb", false, "4.10.0.0");
+    wired.controller.stageParameter("destination", 1);
+    wired.controller.stageParameter("tire-circumference", 2248);
+    await wired.controller.commitStagedBatch();
+    assert.equal(wired.controller.getState().liveValues.destination.value, 1);
+    assert.equal(wired.controller.getState().liveValues["tire-circumference"].value, 2248);
+  });
+
   it("refuses master-required settings on normal routing with friendly USB PCE message", () => {
-    const h = connected("ble", true);
+    const h = connected("ble", true, "4.6.0.0");
     assert.throws(() => (h.controller as any).requireWriteRouting("save", ["destination", "lamp"]),
       /requires a USB connection on this bike/);
     assert.throws(() => (h.controller as any).requireWriteRouting("restore", ["lighting-time"]),
@@ -173,8 +235,8 @@ describe("E8000 region-based assist speed", () => {
     assert.equal(e6100Schema.some((s) => s.name === "boost-level"), false);
   });
 
-  it("coordinates legacy assist presets and boost/trail levels in session controller", () => {
-    const h = connected("usb");
+  it("coordinates legacy assist presets, guards unavailable levels, and displays custom ratios as restorable", () => {
+    const h = connected("usb", false, "4.10.0.0");
     const state = h.controller.getState();
     (h.controller as any).update({
       liveValues: {
@@ -204,5 +266,56 @@ describe("E8000 region-based assist speed", () => {
     assert.equal(h.controller.getState().stagedValues["boost-level"], undefined);
     assert.equal(h.controller.getState().stagedValues["trail-level"], undefined);
     assert.equal(h.controller.getState().stagedValues["assist-pattern"], undefined);
+
+    // When boost-level and trail-level are unavailable, staging assist-pattern must not auto-stage them.
+    const { "boost-level": _b, "trail-level": _t, ...withoutLevels } = h.controller.getState().liveValues;
+    (h.controller as any).update({
+      liveValues: withoutLevels,
+      unavailableValues: {
+        "boost-level": "unavailable",
+        "trail-level": "unavailable",
+      },
+    });
+    h.controller.stageParameter("assist-pattern", 3);
+    assert.deepEqual(h.controller.getState().stagedValues, { "assist-pattern": 3 });
+    h.controller.discardAllStaged();
+
+    // Custom assist ratio strings ("custom (230%)", "custom (100%)") format cleanly and remain restorable.
+    const schema = h.controller.getState().schema;
+    const boostSpec = schema.find((s) => s.name === "boost-level")!;
+    assert.equal(formatValue(boostSpec, "custom (230%)"), "custom (230%)");
+    const customLive = {
+      ...withoutLevels,
+      "boost-level": { value: "custom (230%)", raw: "03e60046f401" },
+      "trail-level": { value: "custom (100%)", raw: "02640046f401" },
+    };
+    assert.deepEqual(
+      unwritableValues(schema, [["boost-level", "custom (230%)"], ["trail-level", "custom (100%)"]], { model: "e8000", live: customLive }),
+      [],
+    );
+    assert.equal(
+      unwritableValues(schema, [["boost-level", "custom (350%)"]], { model: "e8000", live: customLive }).length,
+      1,
+    );
+    (h.controller as any).update({ liveValues: customLive, unavailableValues: {} });
+    h.controller.stageParameter("boost-level", 2);
+    assert.deepEqual(h.controller.getState().stagedValues, { "boost-level": 2, "assist-pattern": 4 });
+  });
+
+  it("explains BLE 0x003A write rejections as requiring wired SM-PCE02 without misclassifying wired USB errors", () => {
+    const rawBle = "unit/gateway rejected BLE group 35 command 00: reply 0035033a00ffffc74dff";
+    assert.match(userFacingError(rawBle, "ble"), /SM-PCE02/);
+    const describedBle = describeFailure({ kind: "save", error: rawBle }, "ble", enrichSchema(rawSchema("e8000"), "e8000"));
+    assert.match(describedBle.message, /SM-PCE02/);
+    assert.equal(describedBle.outcome, "No change was written. Your staged values are kept.");
+
+    const rawUsb = "unit rejected group 35 command 00: 0035033a000000 (status 0x003A: write permission or routing requirement not met)";
+    assert.doesNotMatch(userFacingError(rawUsb, "usb"), /Bluetooth/i);
+    assert.doesNotMatch(userFacingError(rawUsb, "serial"), /Bluetooth/i);
+    assert.match(userFacingError(rawUsb, "usb"), /status 0x003A/i);
+    const describedUsb = describeFailure({ kind: "save", error: rawUsb }, "usb", enrichSchema(rawSchema("e8000"), "e8000"));
+    assert.doesNotMatch(describedUsb.message, /Bluetooth/i);
+    assert.equal(describedUsb.outcome, "No change was written. Your staged values are kept.");
   });
 });
+

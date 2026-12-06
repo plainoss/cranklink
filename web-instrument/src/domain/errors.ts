@@ -14,6 +14,9 @@ const WIRED_CLOSED = /(?:USB|Serial) (?:device )?disconnected|(?:USB|Serial) por
 const WIRED_POISONED = /(?:USB|Serial) session (?:cannot reopen|changed during write)|(?:USB|Serial) write (?:timed out|incomplete|failed|returned)|(?:USB|Serial) receive |Serial close (?:timed out|interrupted)|FTDI UART line error|Truncated FTDI status header|Invalid FTDI USB packet size/i;
 /** Every core message for a motor that refused the drive-unit authentication handshake. */
 const AUTH_REJECTED = /authentication (?:challenge|reply) rejected/i;
+/** Status 0x003A (LE 3a00) returned when a drive unit rejects a write over the current BLE route. */
+const BLE_ROUTE_WRITE_REJECTED = /rejected BLE [^:\n]*: reply [0-9a-f]{6}3a00[0-9a-f]*|(?:setting write|rejected BLE)[^\n]*\bstatus\s+0x0*3a\b/i;
+const STATUS_003A_REJECTED = /\bstatus\s+0x0*3a\b|reply [0-9a-f]{6}3a00[0-9a-f]*/i;
 /** motor_support refuses these before any write. */
 const IDENTITY_UNSUPPORTED = /unsupported for this motor identity/i;
 const FIRMWARE_UNSUPPORTED = /protected writes require an unambiguous/i;
@@ -44,13 +47,14 @@ function rawError(error: string): string {
 /** Concise operator message for a raw error. */
 export function userFacingError(error: string, transport: TransportType | null = null): string {
   const link = transport === "sim" ? "The simulated Bluetooth link" : "The Bluetooth link";
+  const wired = transport === "usb" || transport === "serial";
   // Never summarise away the do-not-power-cycle warning or a recovery command.
   if (FLASH_INTERRUPTED.test(error) || BOOTLOADER_GUIDANCE.test(error)) return rawError(error);
   if (WIRED_CLOSED.test(error)) {
     return "The USB adapter disconnected. Plug it back in and reconnect to read the bike’s current settings.";
   }
   if (CLEANUP_UNCONFIRMED.test(error)) {
-    if (transport === "usb" || transport === "serial") {
+    if (wired) {
       return "The bike did not confirm it was released over USB. Check the adapter, then reconnect to read its current settings.";
     }
     const cleanup = `${link} closed before the bike confirmed it was released. Turn on the bike’s connection mode, then reconnect to read its current settings.`;
@@ -77,6 +81,9 @@ export function userFacingError(error: string, transport: TransportType | null =
   }
   if (AUTH_REJECTED.test(error)) {
     return "The motor rejected authorization for this change. Nothing was retried; check Diagnostics for details.";
+  }
+  if (!wired && BLE_ROUTE_WRITE_REJECTED.test(error)) {
+    return "The motor rejected this write over the current Bluetooth route. Connect using a wired SM-PCE02 USB adapter to change this setting.";
   }
   if (OWNERSHIP_UNCONFIRMED.test(error)) {
     return "The bike did not confirm this connection owns the component’s service session. Disconnect, then reconnect before reading settings again. Details are in Diagnostics & Logs.";
@@ -170,7 +177,7 @@ export function describeFailure(
     outcome = "The motor may be left in recovery mode. Do not power-cycle it. The web app cannot recover it: on a computer "
       + "with an SM-PCE02, follow the recovery steps with the cranklink CLI"
       + (FLASH_INTERRUPTED.test(error) ? ", using the command below with that computer’s --port." : ".");
-  } else if (kind === "save" && (IDENTITY_UNSUPPORTED.test(error) || FIRMWARE_UNSUPPORTED.test(error) || AUTH_REJECTED.test(error) || /authentication failed/i.test(error))) {
+  } else if (kind === "save" && (IDENTITY_UNSUPPORTED.test(error) || FIRMWARE_UNSUPPORTED.test(error) || AUTH_REJECTED.test(error) || STATUS_003A_REJECTED.test(error) || /authentication failed/i.test(error))) {
     outcome = "No change was written. Your staged values are kept.";
   }
   if (failure.stagedDiscarded) outcome = `${outcome ? `${outcome} ` : ""}Your unsaved changes were discarded.`;

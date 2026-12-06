@@ -499,22 +499,56 @@ fn normal_routing_e8000_and_boundary_checks() {
     let mut m = motor();
     m.model = SettingsModel::E8000;
     m.model_name = "DU-E8000".into();
-    // Normal routing on E8000 allows region and wheel circumference:
-    assert!(!write_route(
-        &m,
-        false,
-        false,
-        ["destination", "tire-circumference"].into_iter()
-    )
-    .unwrap());
-    // Normal routing blocks lamp or lighting-time:
+    // Normal routing on E8000 < 4.9.0.0 allows region and wheel circumference:
+    for version in ["4.6.0.0", "4.8.0.0", "4.8.99.0"] {
+        m.dcas_version = version.into();
+        assert!(
+            !write_route(
+                &m,
+                false,
+                false,
+                ["destination", "tire-circumference"].into_iter()
+            )
+            .unwrap(),
+            "expected normal routing allowed on {version}"
+        );
+    }
+    // Normal routing on E8000 >= 4.9.0.0 (or unparsed) blocks destination and tire-circumference
+    // with a wired SM-PCE02 message, while still allowing assist tuning settings:
+    for version in ["4.9.0.0", "4.10.0.0", "", "unknown"] {
+        m.dcas_version = version.into();
+        for (setting, label) in [
+            ("destination", "Market region"),
+            ("tire-circumference", "Wheel circumference"),
+        ] {
+            let err = write_route(&m, false, false, [setting].into_iter()).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.starts_with(label), "{version} {setting}: {msg}");
+            assert!(msg.contains("SM-PCE02"), "{version} {setting}: {msg}");
+            assert!(msg.contains("4.9.0"), "{version} {setting}: {msg}");
+        }
+        assert!(!write_route(
+            &m,
+            false,
+            false,
+            ["boost-level", "trail-level", "assist-pattern"].into_iter()
+        )
+        .unwrap());
+    }
+    // Normal routing blocks lamp or lighting-time even on < 4.9.0.0:
+    m.dcas_version = "4.8.0.0".into();
     assert!(write_route(&m, false, false, ["lamp"].into_iter()).is_err());
     assert!(write_route(&m, false, false, ["lighting-time"].into_iter()).is_err());
     // Master routing allows everything:
+    m.dcas_version = "4.10.0.0".into();
     assert!(write_route(&m, true, true, ["destination"].into_iter()).unwrap());
     assert!(write_route(&m, true, false, ["destination"].into_iter()).unwrap());
+    m.dcas_version = "4.8.0.0".into();
     m.model_name = "DU-E8080".into();
     assert!(!write_route(&m, false, false, ["tire-circumference"].into_iter()).unwrap());
+    m.dcas_version = "4.9.0.0".into();
+    assert!(write_route(&m, false, false, ["tire-circumference"].into_iter()).is_err());
+    m.dcas_version = "4.8.0.0".into();
     m.model_name = "unresolved".into();
     assert!(write_route(&m, false, false, ["destination"].into_iter()).is_err());
     // Non-E8000 motor (e.g. EP800) blocks destination in normal routing:
