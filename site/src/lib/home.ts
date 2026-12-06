@@ -26,9 +26,12 @@ const unitedStates: Region = {
   max: 32,
   detail: "Assist speed adjustable from 19 to 32 km/h.",
 };
-const regionOnly = (region: Region): Region => ({
+
+// DU-E8000/E8080 firmware 4.9.0 and newer refuses region writes over Bluetooth.
+const e8000Region = (region: Region): Region => ({
   ...region,
-  detail: "Region switch only. This motor has no separate assist speed value.",
+  detail:
+    "Region switch only, no separate assist speed value. On firmware 4.9.0 and newer, switching region needs a wired SM-PCE02.",
 });
 
 export const motors: Motor[] = [
@@ -61,7 +64,7 @@ export const motors: Motor[] = [
     name: "E8000 / E8080",
     status: "Preview: reading tested on a bike",
     tested: false,
-    regions: [regionOnly(europe), regionOnly(unitedStates)],
+    regions: [e8000Region(europe), e8000Region(unitedStates)],
   },
   {
     id: "e5100",
@@ -110,6 +113,7 @@ export const connections: Connection[] = [
         heading: "Not over Bluetooth",
         items: [
           "Some settings on some bikes, such as light output",
+          "Region and wheel size on E8000 and E8080 with firmware 4.9.0 or newer",
           "Recovering a motor stuck in its bootloader",
           "Firmware flashing is experimental and not yet run on a bike",
         ],
@@ -146,6 +150,7 @@ export const connections: Connection[] = [
         heading: "Good to know",
         items: [
           "Needed on some bikes, such as an EP8 with an SC-E7000 display",
+          "Needed for region and wheel size on E8000 and E8080 with firmware 4.9.0 or newer",
           "Bootloader recovery is tested on an EP8 CRG",
         ],
       },
@@ -174,7 +179,7 @@ export const settingGroups: SettingGroup[] = [
     summary: "Torque, character, start",
     intro:
       "EP-series motors keep two assist profiles, each with its own Eco, Trail and Boost. Switch between them on the bike.",
-    note: "Bluetooth or wired. E8000 and E7000 use Boost and Trail levels and presets instead.",
+    note: "Bluetooth or wired. E8000 and E7000 use Boost and Trail levels and presets instead, and show ratios set by other tools as custom.",
     rows: [
       {
         name: "Peak torque",
@@ -208,7 +213,7 @@ export const settingGroups: SettingGroup[] = [
     name: "Bike and wheel",
     summary: "Wheel size, speedometer, walk",
     intro: "Keep speed and distance right after a tyre change.",
-    note: "Bluetooth or wired.",
+    note: "Bluetooth or wired. E8000 and E8080 on firmware 4.9.0 or newer need wired for wheel size.",
     rows: [
       {
         name: "Wheel circumference",
