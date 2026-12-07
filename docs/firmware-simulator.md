@@ -355,7 +355,7 @@ This native Unix transport works without the `ble` Cargo feature. It runs the ac
 
 Radio pairing, gateway PIN challenge delivery, notifications, motor logical-address relocation during role handoff and the slave-radio stop acknowledgment are modeled topology boundaries. The actual motor stop handler must confirm disconnection. Passing cleanup does not validate physical role handoff or RF. This socket service remains read-only. Use `--drop-replies`, or `--gatt-fault stale-free|duplicate-free`, to exercise response loss and notification handling. The separate persistent browser peer below enables narrowly scoped writes.
 
-Closing a modeled GATT endpoint does not execute gateway radio-disconnect firmware or reset the powered device. Retained-device tests preserve PC-link RAM across that unmodeled boundary and can exercise explicit stops separately. This is a simulator limit, not evidence that a real normal/slave BLE session requires an explicit stop: physical validation found that GATT-only close restored both bikes while explicit stops did not. Master-routing stock tests remain separate. The complete EW-WU111/BT-DN110 slave topology remains unexecuted. See the [Di2 BLE investigation](di2-ble-investigation.md).
+Closing a modeled GATT endpoint does not execute gateway radio-disconnect firmware or reset the powered device. Retained-device tests preserve PC-link RAM across that unmodeled boundary and can exercise explicit stops separately. This is a simulator limit, not evidence that a real normal/slave BLE session requires an explicit stop: physical validation found that GATT-only close restored both bikes while explicit stops did not. Master-routing stock tests remain separate. The complete EW-WU111/BT-DN110 slave topology remains unexecuted; the [bench-calibrated WU111 peer](#ew-wu111-bench-calibrated-gateway-peer) replays gateway replies without executing firmware. See the [Di2 BLE investigation](di2-ble-investigation.md).
 
 The historical [GATT results](../tools/firmware-sim/gatt-validation.json) cover 17 real CLI cases, including wrong PIN, dropped responses, stale/duplicate notifications and unsupported topology. Stock lifecycle tests cover six gateways × ten motors, twenty reads per pair (1,200 total), followed by stop/cleanup. A successful read alone misses PR #11's duplicate startup; the separate pinned-revision regression checks that contract.
 
@@ -368,6 +368,42 @@ request. The GATT peer no longer replays that request to obtain an acknowledgeme
 on the client's behalf; a regression test forbids that hidden retry. SC-E6100
 and SC-E7000 have function-level packet profiles but no recovered GATT PCE
 dispatcher, so their direct role checks are separate from real-client GATT tests.
+
+### EW-WU111 bench-calibrated gateway peer
+
+`fw_sim/wu111_gatt.py` is a GATT peer for a non-display gateway. It is calibrated
+from captures of a physical EW-WU111 (gateway firmware 4.6.0.0) on its own,
+powered by an SM-PCE02 with no drive unit, and recorded in
+[`wu111-bench-2026-12-07.json`](../tools/firmware-sim/wu111-bench-2026-12-07.json).
+**No WU111 firmware executes**: the WU-family main image is profiled only for its
+PC-link service handler (above), and the gateway command path through the separate
+radio application is not profiled. Replies are fixtures; the peer models their state:
+
+- The 10-byte PCE notification buffer is never cleared. A reply overwrites only its own
+  length, so trailing bytes repeat earlier replies, across reconnects too.
+- `PCE 03 [20]` is acknowledged (`23/00`) and `PCE 04` then reports `24/A0`. PnP `1D/00` is
+  accepted and `1B` returns an empty bitmap. `PCE 03 [00]` restores slave mode (`24/8D`)
+  without a disconnect.
+- With only the SM-PCE02 powering the bus, the bus-master metadata (`0D/00`) is
+  `01 20 FF 00` and slot zero answers the routed stock GET as `20/09` (SM-PCE02). It never
+  answers the routed connected-unit query `01/14`.
+
+```sh
+python3 tools/firmware-sim/sim.py serve-wu111 --socket /tmp/wu111.sock
+./target/debug/cranklink --port ble-sim:/tmp/wu111.sock --passkey 000000 --read-only --ble-master=master units
+```
+
+`test_wu111_gatt.py` feeds every captured client write to one modeled device, in capture
+order, and requires each notification to match byte for byte. `verify_wu111.py --binary
+./target/debug/cranklink` runs the real CLI for each captured case and also requires the
+same gateway frames, exit code and error. Its [recorded result](../tools/firmware-sim/wu111-validation.json)
+covers detection, normal routing, two master-routing attempts and a component settings
+read. The peer does not model a drive unit behind the WU111, master-mode PC-link start,
+writes or firmware transfer. The 1D reply length is the minimum consistent with the captures.
+
+Bench observation reproduced offline: `ble detect-system` reports `steps` here, because
+the SM-PCE02 master's series (`0x20`) is also the DU-E6100 family series. Bus-master
+metadata alone cannot tell them apart.
 
 ## Persistent writes and retained browser sessions
 
