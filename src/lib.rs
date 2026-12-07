@@ -11,6 +11,7 @@ pub mod recovery;
 pub mod rx;
 
 pub mod settings;
+pub mod speed_patch;
 
 pub mod cli;
 pub mod platform;

@@ -1,5 +1,7 @@
 //! Narrow JNI entry point for the Android E-STEPS app. All protocol and
 //! durable backup work stays in the same Rust core as the web app.
+#[cfg(feature = "debug-firmware")]
+mod debug_firmware;
 mod java_gatt;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -52,6 +54,41 @@ enum Request {
     },
     Disconnect {},
     Backups {},
+    #[cfg(feature = "debug-firmware")]
+    #[serde(rename = "firmware_dumps")]
+    FirmwareDumps {},
+    #[cfg(feature = "debug-firmware")]
+    #[serde(rename = "firmware_inspect")]
+    FirmwareInspect {
+        file: String,
+        source: String,
+    },
+    #[cfg(feature = "debug-firmware")]
+    #[serde(rename = "firmware_read_flash")]
+    FirmwareReadFlash {
+        serial: String,
+    },
+    #[cfg(feature = "debug-firmware")]
+    #[serde(rename = "firmware_patch_flash")]
+    FirmwarePatchFlash {
+        serial: String,
+        dump_file: String,
+        action: String,
+        #[serde(default)]
+        speed_limit_raw: Option<u16>,
+        #[serde(default)]
+        allow_unverified_model: bool,
+    },
+    #[cfg(feature = "debug-firmware")]
+    #[serde(rename = "firmware_flash_file")]
+    FirmwareFlashFile {
+        serial: String,
+        dcas_file: String,
+        #[serde(default)]
+        rx_file: Option<String>,
+        #[serde(default)]
+        allow_unverified_model: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +368,14 @@ fn execute(
     if matches!(request, Request::Backups {}) {
         return Ok(json!({"backups":list_backups(directory)?}));
     }
+    #[cfg(feature = "debug-firmware")]
+    match &request {
+        Request::FirmwareDumps {} => return debug_firmware::list_dumps(directory),
+        Request::FirmwareInspect { file, source } => {
+            return debug_firmware::inspect_file(directory, source, file)
+        }
+        _ => {}
+    }
     if matches!(request, Request::Disconnect {}) {
         close_active()?;
         return Ok(json!({"disconnected":true,"backups":list_backups(directory)?}));
@@ -366,7 +411,9 @@ fn execute(
         ACTIVE.with(|cell| *cell.borrow_mut() = Some(active));
         return Ok(result);
     }
-    ACTIVE.with(|cell| {
+    #[cfg(feature = "debug-firmware")]
+    let mut finish_flash = false;
+    let out = ACTIVE.with(|cell| {
         let mut state = cell.borrow_mut();
         let active = state
             .as_mut()
@@ -375,6 +422,10 @@ fn execute(
             Request::Read { serial }
             | Request::Commit { serial, .. }
             | Request::Restore { serial, .. } => serial,
+            #[cfg(feature = "debug-firmware")]
+            Request::FirmwareReadFlash { serial }
+            | Request::FirmwarePatchFlash { serial, .. }
+            | Request::FirmwareFlashFile { serial, .. } => serial,
             _ => bail!("unsupported request in active settings session"),
         };
         ensure!(
@@ -385,6 +436,51 @@ fn execute(
             env.is_same_object(gatt, active.java_gatt.as_obj())?,
             "GATT connection changed; reconnect before another command"
         );
+        #[cfg(feature = "debug-firmware")]
+        match request {
+            Request::FirmwareReadFlash { .. } => {
+                return debug_firmware::read_flash(env, gatt, active, directory);
+            }
+            Request::FirmwarePatchFlash {
+                dump_file,
+                action,
+                speed_limit_raw,
+                allow_unverified_model,
+                ..
+            } => {
+                let res = debug_firmware::patch_and_flash(
+                    env,
+                    gatt,
+                    active,
+                    directory,
+                    &dump_file,
+                    &action,
+                    speed_limit_raw,
+                    allow_unverified_model,
+                )?;
+                finish_flash = true;
+                return Ok(res);
+            }
+            Request::FirmwareFlashFile {
+                dcas_file,
+                rx_file,
+                allow_unverified_model,
+                ..
+            } => {
+                let res = debug_firmware::flash_file(
+                    env,
+                    gatt,
+                    active,
+                    directory,
+                    &dcas_file,
+                    rx_file.as_deref(),
+                    allow_unverified_model,
+                )?;
+                finish_flash = true;
+                return Ok(res);
+            }
+            _ => {}
+        }
         let schema = settings::ebike_schema_for_model(active.motor.model);
         let (needs_master, needs_auth, operations) = match request {
             Request::Read { .. } => (false, modern(active.motor.model), Vec::new()),
@@ -473,7 +569,12 @@ fn execute(
         // Every saved field already passed core readback; refresh the full
         // exposed tuning snapshot before returning to the UI.
         snapshot(active, directory, report)
-    })
+    })?;
+    #[cfg(feature = "debug-firmware")]
+    if finish_flash {
+        debug_firmware::finish_flash_session()?;
+    }
+    Ok(out)
 }
 
 fn invoke(env: &mut JNIEnv<'_>, gatt: &JObject<'_>, request: &str, directory: &str) -> Value {

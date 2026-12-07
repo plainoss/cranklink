@@ -596,3 +596,73 @@ fn master_routing_refusal_names_the_setting_and_a_wired_alternative() {
     );
     assert!(message.contains("SM-PCE02"), "{message}");
 }
+
+#[cfg(not(feature = "debug-firmware"))]
+#[test]
+fn release_native_build_rejects_debug_firmware_requests() {
+    for request in [
+        r#"{"op":"firmware_dumps"}"#,
+        r#"{"op":"firmware_inspect","file":"a.bin","source":"dump"}"#,
+        r#"{"op":"firmware_read_flash","serial":"010203040506"}"#,
+        r#"{"op":"firmware_patch_flash","serial":"010203040506","dump_file":"a.bin","action":"speed_limit","speed_limit_raw":6000}"#,
+        r#"{"op":"firmware_flash_file","serial":"010203040506","dcas_file":"a.dat"}"#,
+    ] {
+        assert!(
+            parse_request(request).is_err(),
+            "release accepted {request}"
+        );
+    }
+}
+
+#[cfg(feature = "debug-firmware")]
+#[test]
+fn debug_firmware_requests_parse_and_validate_paths() {
+    for request in [
+        r#"{"op":"firmware_dumps"}"#,
+        r#"{"op":"firmware_inspect","file":"dump.bin","source":"dump"}"#,
+        r#"{"op":"firmware_read_flash","serial":"010203040506"}"#,
+        r#"{"op":"firmware_patch_flash","serial":"010203040506","dump_file":"dump.bin","action":"speed_limit","speed_limit_raw":6000}"#,
+        r#"{"op":"firmware_flash_file","serial":"010203040506","dcas_file":"fw.dat"}"#,
+    ] {
+        assert!(parse_request(request).is_ok(), "debug rejected {request}");
+    }
+    assert!(parse_request(r#"{"op":"firmware"}"#).is_err());
+
+    let root = std::env::temp_dir().join(format!(
+        "cranklink-android-fw-test-{}",
+        cranklink::platform::now_ms()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    // Path traversal or non-firmware extensions must be rejected.
+    assert!(debug_firmware::inspect_file(&root, "dump", "../evil.bin").is_err());
+    assert!(debug_firmware::inspect_file(&root, "dump", ".hidden.bin").is_err());
+    assert!(debug_firmware::inspect_file(&root, "dump", "note.txt").is_err());
+    assert!(debug_firmware::inspect_file(&root, "other", "a.bin").is_err());
+
+    let empty = debug_firmware::list_dumps(&root).unwrap();
+    assert_eq!(empty["dumps"].as_array().unwrap().len(), 0);
+
+    // Put a valid synthetic DCASX image in firmware-dumps and inspect it.
+    let mut synthetic = vec![0xffu8; 128];
+    synthetic[16..19].copy_from_slice(&[0x42, 0x00, 0x00]);
+    synthetic[24..28].copy_from_slice(&(128u32).to_le_bytes());
+    synthetic[40] = 0x23;
+    synthetic[41] = 0x00;
+    synthetic[42] = 4;
+    synthetic[43] = 1;
+    synthetic[47..50].copy_from_slice(&[0x41, 0x0b, 0x00]);
+    synthetic[126..128].copy_from_slice(b"et");
+    std::fs::write(root.join("firmware-dumps/test.bin"), &synthetic).unwrap();
+
+    let listed = debug_firmware::list_dumps(&root).unwrap();
+    assert_eq!(listed["dumps"].as_array().unwrap().len(), 1);
+    let inspected = debug_firmware::inspect_file(&root, "dump", "test.bin").unwrap();
+    assert_eq!(inspected["version"], "4.2.0.0");
+    assert_eq!(
+        inspected["speed_patch"]["image_match"]["state"],
+        "unrecognized"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

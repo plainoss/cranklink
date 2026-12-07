@@ -37,6 +37,7 @@ class AndroidGatt(
     context: Context,
     private val address: String,
     pin: String,
+    private val onProgressUpdate: (String, Int, Int) -> Unit = { _, _, _ -> },
     private val onDisconnected: (String) -> Unit = {},
 ) {
     private val applicationContext = context.applicationContext
@@ -61,6 +62,11 @@ class AndroidGatt(
     private class Pending(val operation: Operation, val id: Int?) {
         var completed = false
         var value = byteArrayOf()
+    }
+
+    /** Invoked from native code on debug-firmware progress ticks. */
+    fun onProgress(stage: String, done: Int, total: Int) {
+        main.post { onProgressUpdate(stage, done, total) }
     }
 
     /** Connect and discover only the Shimano E-TUBE configuration service. */

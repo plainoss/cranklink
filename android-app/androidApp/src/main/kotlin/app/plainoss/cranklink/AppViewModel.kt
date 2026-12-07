@@ -44,6 +44,7 @@ object NativeCore {
 
 /** [savedAt] is when the file was stored on this phone (written, or imported). */
 data class BackupInfo(val setting: String, val before: String, val serial: String, val model: String, val savedAt: Long = 0)
+data class FirmwareProgress(val stage: String, val done: Int, val total: Int)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val nativeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -60,6 +61,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val scanning = _scanning.asStateFlow()
     private val _notice = MutableStateFlow<String?>(null)
     val notice = _notice.asStateFlow()
+    private val _firmwareProgress = MutableStateFlow<FirmwareProgress?>(null)
+    val firmwareProgress = _firmwareProgress.asStateFlow()
     private val _backupFiles = MutableStateFlow<List<String>>(emptyList())
     private val _backupInfo = MutableStateFlow<Map<String, BackupInfo>>(emptyMap())
     /** The demo lists only its own in-memory backups, so they can be restored like a real bike's. */
@@ -172,9 +175,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopScan()
         _demo.value = false
         lateinit var transport: AndroidGatt
-        transport = AndroidGatt(getApplication(), bike.address, pin) { message ->
-            transportLost(transport, message)
-        }
+        transport = AndroidGatt(
+            getApplication(),
+            bike.address,
+            pin,
+            onProgressUpdate = { stage, done, total -> _firmwareProgress.value = FirmwareProgress(stage, done, total) },
+            onDisconnected = { message -> transportLost(transport, message) },
+        )
         gatt = transport
         run { controller.connect() }
     }
@@ -216,6 +223,67 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun showNotice(message: String?) { _notice.value = message }
+
+    /** Debug-only firmware bridge helper; release APKs compile without debug-firmware JNI ops. */
+    internal suspend fun invokeFirmwareOp(request: JsonObject, requiresBike: Boolean = true): JsonObject {
+        var resetSession = false
+        try {
+            val result = withContext(nativeDispatcher) {
+                NativeCore.ensureLoaded()
+                val existing = gatt
+                if (requiresBike) {
+                    checkNotNull(existing) { "Connect a real bike before running firmware operations." }
+                }
+                val transport = existing ?: AndroidGatt(getApplication(), "00:00:00:00:00:00", "000000")
+                try {
+                    val reply = Json.parseToJsonElement(
+                        NativeCore.invoke(transport, request.toString(), backupDir.absolutePath),
+                    ).jsonObject
+                    reply["error"]?.let {
+                        if (requiresBike) resetSession = true
+                        error(it.jsonPrimitive.content)
+                    }
+                    val res = reply["result"]?.jsonObject ?: error("The motor returned an empty result.")
+                    if (res["restart_bike"]?.jsonPrimitive?.booleanOrNull == true) {
+                        resetSession = true
+                    }
+                    res
+                } finally {
+                    if (existing == null) transport.close()
+                }
+            }
+            return result
+        } finally {
+            _firmwareProgress.value = null
+            if (resetSession) {
+                runCatching { releaseSession() }
+            }
+            updateBackups()
+        }
+    }
+
+    internal suspend fun stageFirmwareUri(uri: Uri, prefix: String): String = withContext(Dispatchers.IO) {
+        val resolver = getApplication<Application>().contentResolver
+        val displayName = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        val ext = if (displayName?.lowercase()?.endsWith(".dat") == true) ".dat" else ".bin"
+        val bytes = resolver.openInputStream(uri)?.use {
+            readBoundedBytes(it, 16 * 1024 * 1024, "Firmware file exceeds the 16 MiB limit.")
+        } ?: error("Cannot open the selected firmware file.")
+        val stagingDir = File(backupDir, "firmware-staging").apply { mkdirs() }
+        val temporary = File.createTempFile("$prefix-", ".tmp", stagingDir)
+        try {
+            java.io.FileOutputStream(temporary).use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            val file = File(stagingDir, "${temporary.name.removeSuffix(".tmp")}$ext")
+            check(temporary.renameTo(file)) { "Could not stage firmware file." }
+            file.name
+        } finally {
+            temporary.delete()
+        }
+    }
 
     private fun run(action: suspend () -> Unit) {
         if (sessionJob?.isActive == true) return
@@ -366,7 +434,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in ".-_" }
 
     /** InputStream.readNBytes is unavailable on Android 8; read at most one byte past the limit. */
-    private fun readBoundedBackup(input: InputStream, limit: Int = 1024 * 1024): ByteArray {
+    private fun readBoundedBackup(input: InputStream, limit: Int = 1024 * 1024): ByteArray =
+        readBoundedBytes(
+            input,
+            limit,
+            if (limit == 1024 * 1024) "Backup exceeds the 1 MiB limit." else "Backup metadata exceeds 64 KiB.",
+        )
+
+    private fun readBoundedBytes(input: InputStream, limit: Int, overflowMessage: String): ByteArray {
         val bytes = ByteArray(limit + 1)
         var size = 0
         while (size < bytes.size) {
@@ -378,7 +453,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 bytes[size++] = byte.toByte()
             } else size += count
         }
-        require(size <= limit) { if (limit == 1024 * 1024) "Backup exceeds the 1 MiB limit." else "Backup metadata exceeds 64 KiB." }
+        require(size <= limit) { overflowMessage }
         return bytes.copyOf(size)
     }
 }

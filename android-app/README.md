@@ -1,6 +1,6 @@
 # Cranklink Android app
 
-An Android tuning app for Shimano STEPS e-bikes, with the staged edit and backup workflow used by the [web app](../web-instrument/README.md). It connects through the bike's E-TUBE Bluetooth LE gateway. It supports drive units only; Di2 component configuration, USB/serial transport, firmware files, bootloader access, and firmware flashing are excluded.
+An Android tuning app for Shimano STEPS e-bikes, with the staged edit and backup workflow used by the [web app](../web-instrument/README.md). It connects through the bike's E-TUBE Bluetooth LE gateway. Release builds support drive unit settings only (Di2 component configuration, USB/serial transport, firmware files, bootloader access, and firmware flashing are excluded). Debug builds optionally include an experimental **Firmware (Debug)** screen gated behind the `debug-firmware` Cargo feature and the `debug` source set.
 
 The app requires Android 8.0 (API 26) or later and Bluetooth LE. The APK includes `arm64-v8a` for phones and `x86_64` for emulators. It has been tested on a physical phone with a bike; each release is installed from Google Play internal testing before it goes to production. Releases are published to Google Play as `app.plainoss.cranklink`.
 
@@ -24,15 +24,15 @@ cd android-app
 ./gradlew :shared:jvmTest :androidApp:lintDebug :androidApp:assembleDebug
 ```
 
-The checked-in Gradle wrapper downloads Gradle 8.14.3. Android APK builds run `scripts/build-native.sh` before packaging, so a successful APK build includes the Rust JNI library for both ABIs. The native script defaults to an optimized release library; `scripts/build-native.sh --release` is equivalent, while `scripts/build-native.sh --debug` builds debug libraries for native development.
+The checked-in Gradle wrapper downloads Gradle 8.14.3. Android APK/AAB builds run `scripts/build-native.sh` before packaging, so a successful build includes the Rust JNI library for both ABIs: `buildNativeDebug` builds `--debug --debug-firmware` into `androidApp/src/debug/jniLibs/`, while `buildNativeRelease` builds `--release` (without `debug-firmware`) into `androidApp/src/release/jniLibs/`. The native script defaults to an optimized release library; `scripts/build-native.sh --release` is equivalent, while `scripts/build-native.sh --debug` builds debug libraries for native development and `--debug-firmware` enables the debug-only firmware flashing ops.
 
 To build only the native libraries:
 
 ```sh
-./scripts/build-native.sh --release
+./scripts/build-native.sh --release --out-dir androidApp/src/release/jniLibs
 ```
 
-It places `libcranklink_android.so` in `androidApp/src/main/jniLibs/arm64-v8a/` and `androidApp/src/main/jniLibs/x86_64/`. Generated libraries, Gradle outputs, and local SDK configuration are ignored by Git.
+It places `libcranklink_android.so` under the target variant's `jniLibs/arm64-v8a/` and `jniLibs/x86_64/` directories (removing any legacy `.so` files in `androidApp/src/main/jniLibs/`). Generated libraries, Gradle outputs, and local SDK configuration are ignored by Git.
 
 The debug APK is `androidApp/build/outputs/apk/debug/androidApp-debug.apk`. Install it on a connected device with:
 
@@ -77,8 +77,8 @@ The passkey stays in the active connection's memory and is not included in setti
 ## Implementation and tests
 
 - `shared/` is a Kotlin Multiplatform module targeting Android and JVM. It holds the identity and schema gates, value validation, staged edits, serial-bound save/restore requests, and the coroutine session state machine. Its common tests run on JVM without a bike.
-- `androidApp/` provides Jetpack Compose controls, Android BLE scanning, serialized GATT callbacks, permissions, and backup import/export. All JNI calls run on one worker because native sessions retain thread-local connection state.
-- `native/` builds `libcranklink_android.so`. The small JNI boundary adapts Android GATT operations into the existing Rust BLE engine and limits requests to STEPS settings operations. It exposes no raw command or firmware operation.
+- `androidApp/` provides Jetpack Compose controls, Android BLE scanning, serialized GATT callbacks, permissions, and backup import/export. All JNI calls run on one worker because native sessions retain thread-local connection state. `src/debug/kotlin/` adds the **Firmware (Debug)** screen (completely replaced by empty no-op stubs in `src/release/kotlin/`).
+- `native/` builds `libcranklink_android.so`. By default (`release` builds), the small JNI boundary adapts Android GATT operations into the existing Rust BLE engine and limits requests to STEPS settings operations with no raw command or firmware operation. When built with `--features debug-firmware` (debug builds only), it additionally exposes the debug `firmware_*` operations: reading DCASX application flash over BLE (`32/8C` -> `32/8E`), verifying SHA-256 digests against known stock/patched profiles (`ep800-4.2.0`, `ep800-4.1.11`, `ep800-4.1.10`, `e6100-4.8.0`, `e5100-4.1.0`, `e5000-4.5.0`) to patch the speed limit (`15.00..99.00 km/h`) or restore stock in memory without requiring a local firmware file, flashing local `.dat`/`.bin` files, and writing pre-flash backups + JSONL journals to `firmware-journals/`. (`DU-E8000` is excluded from BLE flash readback and BLE flashing because it lacks `32/8C` readback and master-mode E-TUBE routing over BLE.)
 
 Run the focused tests from `android-app/`:
 

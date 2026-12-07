@@ -9,6 +9,10 @@ publish = false
 name = "cranklink_android"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+debug-firmware = []
+
 [dependencies]
 anyhow = "1"
 cranklink = { path = "../..", default-features = false }
