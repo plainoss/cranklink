@@ -1252,8 +1252,17 @@ impl Session {
         };
         ensure!(initial_slot < 32, "recovery slot must be0..31");
         if from_application {
-            self.command(initial_slot, 1, 0xc0, &[initial_slot], 0xc2)
-                .context("retain discovered slot across bootloader entry")?;
+            let reply_slot = self.reply_slot();
+            match self.command(initial_slot, 1, 0xc0, &[initial_slot], 0xc2) {
+                Ok(_) => {}
+                Err(error)
+                    if error
+                        .to_string()
+                        .contains(&format!("{reply_slot:02x}01c33b")) => {}
+                Err(error) => {
+                    return Err(error).context("retain discovered slot across bootloader entry")
+                }
+            }
         }
         self.set_protocol(0x40)?;
         self.target(initial_slot)?;

@@ -239,6 +239,14 @@ struct Cli {
     )]
     ble_master: Option<BleRoutingPolicy>,
 
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Safety",
+        help = "Allow normal-BLE destination and tire-circumference writes on DU-E8000/DU-E8080 4.9.0+ (for patched firmware or non-display BLE gateways)"
+    )]
+    allow_e8000_ble_regulation_writes: bool,
+
     // --- Display & Format ---
     #[arg(
         long,
@@ -671,6 +679,10 @@ pub fn execute(args: Vec<String>) -> Result<()> {
         ensure!(
             cli.ble_master.is_none(),
             "--ble-master requires a Bluetooth port (--port ble:DEVICE_ID)"
+        );
+        ensure!(
+            !cli.allow_e8000_ble_regulation_writes,
+            "--allow-e8000-ble-regulation-writes requires a Bluetooth port (--port ble:DEVICE_ID)"
         );
     }
 
@@ -2062,6 +2074,7 @@ fn execute_ble(cli: Cli, is_json: bool) -> Result<()> {
                     model,
                     &id.dcas_version,
                     session.is_master_routing(),
+                    cli.allow_e8000_ble_regulation_writes,
                 )?;
                 ensure!(
                     !(cli.no_auth && write_requires_unit_auth(&command, model, cli.unit_auth)),
@@ -2997,8 +3010,10 @@ fn validate_ble_e8000_write_route(
     model: crate::settings::SettingsModel,
     firmware: &str,
     master_routing: bool,
+    allow_override: bool,
 ) -> Result<()> {
-    if master_routing
+    if allow_override
+        || master_routing
         || !matches!(
             model,
             crate::settings::SettingsModel::E8000 | crate::settings::SettingsModel::E8000Pre41
@@ -6152,6 +6167,7 @@ mod cli_tests {
                 crate::settings::SettingsModel::E8000,
                 "4.8.0.0",
                 false,
+                false,
             )
             .unwrap();
             let err = validate_ble_e8000_write_route(
@@ -6159,16 +6175,18 @@ mod cli_tests {
                 crate::settings::SettingsModel::E8000,
                 "4.9.0.0",
                 false,
+                false,
             )
             .unwrap_err()
             .to_string();
             assert!(err.contains("SM-PCE02"), "{setting}: {err}");
             assert!(err.contains("4.9.0.0"), "{setting}: {err}");
-            // Dry runs and master routing remain allowed.
+            // Dry runs, master routing, and explicit override remain allowed.
             validate_ble_e8000_write_route(
                 &set_cmd(setting, true),
                 crate::settings::SettingsModel::E8000,
                 "4.10.0.0",
+                false,
                 false,
             )
             .unwrap();
@@ -6176,6 +6194,15 @@ mod cli_tests {
                 &set_cmd(setting, false),
                 crate::settings::SettingsModel::E8000,
                 "4.10.0.0",
+                true,
+                false,
+            )
+            .unwrap();
+            validate_ble_e8000_write_route(
+                &set_cmd(setting, false),
+                crate::settings::SettingsModel::E8000,
+                "4.10.0.0",
+                false,
                 true,
             )
             .unwrap();
@@ -6187,10 +6214,12 @@ mod cli_tests {
                 crate::settings::SettingsModel::E8000,
                 "4.10.0.0",
                 false,
+                false,
             )
             .unwrap();
         }
-        // Batch containing destination on 4.10.0.0 normal BLE is refused before writes.
+        // Batch containing destination on 4.10.0.0 normal BLE is refused before writes,
+        // unless allow_override is set.
         let batch_cmd = SettingsCommand::Batch {
             plan: PathBuf::from("plan.json"),
             backup_prefix: None,
@@ -6210,9 +6239,18 @@ mod cli_tests {
             crate::settings::SettingsModel::E8000,
             "4.10.0.0",
             false,
+            false,
         )
         .is_err());
-        // Restore of tire-circumference on 4.10.0.0 normal BLE is also refused.
+        validate_ble_e8000_write_route(
+            &batch_cmd,
+            crate::settings::SettingsModel::E8000,
+            "4.10.0.0",
+            false,
+            true,
+        )
+        .unwrap();
+        // Restore of tire-circumference on 4.10.0.0 normal BLE is also refused unless overridden.
         let restore_cmd = SettingsCommand::Restore {
             file: PathBuf::from("backup.json"),
             backup: None,
@@ -6229,7 +6267,29 @@ mod cli_tests {
             crate::settings::SettingsModel::E8000,
             "4.10.0.0",
             false,
+            false,
         )
         .is_err());
+        validate_ble_e8000_write_route(
+            &restore_cmd,
+            crate::settings::SettingsModel::E8000,
+            "4.10.0.0",
+            false,
+            true,
+        )
+        .unwrap();
+
+        let cli = Cli::try_parse_from([
+            "cranklink",
+            "--port",
+            "ble:test",
+            "--allow-e8000-ble-regulation-writes",
+            "settings",
+            "set",
+            "destination",
+            "1",
+        ])
+        .unwrap();
+        assert!(cli.allow_e8000_ble_regulation_writes);
     }
 }

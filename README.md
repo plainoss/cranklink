@@ -81,7 +81,7 @@ The rest of this page is reference detail. You only need it to check a specific 
 - ¹ Command line only, with `--allow-unverified-model`. Not run on hardware.
 - ² Shares the EP800-CRG's identity (`23/00`) and firmware, so the command line accepts it without `--allow-unverified-model`. Not run on hardware.
 
-E7000, E6100 and older E6000-family motors keep their factory region. On DU-E8000/E8080 firmware D4.9.0 and newer, market region and wheel circumference writes require a wired SM-PCE02 USB connection (assist tuning remains wireless). Which fields appear depends on the motor's firmware; see [settings](docs/settings.md), [market regions](docs/settings.md#market-regions) and [legacy assist tuning](docs/settings.md#legacy-assist-tuning-e8000-e7000-e6100).
+E7000, E6100 and older E6000-family motors keep their factory region. On DU-E8000/E8080 firmware D4.9.0 and newer, market region and wheel circumference writes normally require a wired SM-PCE02 USB connection (assist tuning remains wireless); `--allow-e8000-ble-regulation-writes` overrides the client-side Bluetooth gate for patched firmware or non-display BLE gateways. Which fields appear depends on the motor's firmware; see [settings](docs/settings.md), [market regions](docs/settings.md#market-regions) and [legacy assist tuning](docs/settings.md#legacy-assist-tuning-e8000-e7000-e6100).
 
 ### Other parts
 
@@ -253,6 +253,7 @@ For bootloader research on a working, powered EP800-CRG, `firmware dump-bootload
 - [Understanding E-TUBE](docs/etube-protocol.md): how cranklink discovers parts, routing and the wire reference.
 - [EP800 hardware recovery](docs/ep800-hardware-recovery.md): temporary bridge recovery and bootloader extraction.
 - [Firmware patcher](docs/ep800-speed-limit-patcher.md): create and check supported motor images offline with `tools/patch_motor_speed.py`.
+- [DU-E8000 BLE gate patcher](docs/e8000-ble-gate-patcher.md): experimental offline `DUE8000-D 4.10.0` display-slot gate patcher (`tools/patch_e8000_ble_gate.py`).
 - [Firmware simulator](docs/firmware-simulator.md): offline firmware tests, `sim.py resident` bootloader regressions, and hash-verified [Di2 firmware acquisition](docs/firmware-simulator.md#di2-research-inputs).
 - [EP800 D4.2.0 firmware architecture](docs/firmware-d420-architecture.md): memory layout, flash journal, packet queues and protocol state machines.
 - [CLI releases](docs/cli-releases.md): how the rolling and versioned CLI builds are published.
