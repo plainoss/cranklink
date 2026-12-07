@@ -82,7 +82,15 @@ def main():
     serve.add_argument('--gatt', action='store_true', help='serve modeled GATT for the real BLE session engine')
     serve.add_argument('--drop-replies', action='store_true', help='drop normal GET replies for client timeout testing')
 
+    wu111 = sub.add_parser('serve-wu111', help='serve the bench-calibrated EW-WU111 gateway peer (no firmware execution)')
+    wu111.add_argument('--socket', required=True, type=Path)
+
     args = parser.parse_args()
+
+    if args.command == 'serve-wu111':
+        from fw_sim.wu111_gatt import serve as serve_wu111
+        serve_wu111(args.socket)
+        return
 
     if args.command == 'resident':
         reject_output_aliases(parser, args.output, [('image', args.image)])
