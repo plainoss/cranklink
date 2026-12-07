@@ -6,7 +6,7 @@ import app.plainoss.cranklink.shared.MotorIdentity
 internal const val DEBUG_FIRMWARE_ENABLED = false
 
 @Composable
-internal fun DebugFirmwareNavRow(enabled: Boolean, demo: Boolean, onOpen: () -> Unit) = Unit
+internal fun DebugFirmwareNavRow(enabled: Boolean, demo: Boolean, usb: Boolean = false, onOpen: () -> Unit) = Unit
 
 @Composable
 internal fun DebugFirmwareScreen(

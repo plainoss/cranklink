@@ -14,6 +14,10 @@ class UserMessagesTest {
         assertTrue(userFacingError("read failed: cleanup could not be confirmed: Bluetooth connection is closed").contains("confirmed it was released"))
         assertTrue(userFacingError("settings/authentication is unsupported for this motor identity").endsWith("No change was sent."))
         assertTrue(userFacingError("unit/gateway rejected BLE group 35 command 00: reply 0035033a00ffffc74dff").contains("SM-PCE02"))
+        assertTrue(userFacingError("unit/gateway rejected BLE group 35 command 00: reply 0035033a00ffffc74dff").contains("USB-C OTG"))
+        assertTrue(userFacingError("SM-PCE02 was unplugged", isUsb = true).contains("USB-C OTG"))
+        assertTrue(userFacingError("USB write outcome uncertain", isUsb = true).contains("Reconnect"))
+        assertTrue(userFacingError("cleanup could not be confirmed: USB read timed out", isUsb = true).contains("SM-PCE02 USB"))
     }
 
     @Test

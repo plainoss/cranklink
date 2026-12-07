@@ -116,8 +116,8 @@ private sealed interface ConfirmAction {
 }
 
 @Composable
-internal fun DebugFirmwareNavRow(enabled: Boolean, demo: Boolean, onOpen: () -> Unit) {
-    val active = enabled && !demo
+internal fun DebugFirmwareNavRow(enabled: Boolean, demo: Boolean, usb: Boolean = false, onOpen: () -> Unit) {
+    val active = enabled && !demo && !usb
     Card(shape = RoundedCornerShape(20.dp)) {
         Row(
             Modifier
@@ -139,7 +139,11 @@ internal fun DebugFirmwareNavRow(enabled: Boolean, demo: Boolean, onOpen: () -> 
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text("Firmware (Debug)", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    if (demo) "Connect a real bike for firmware tools" else "Read, patch & flash over BLE",
+                    when {
+                        demo -> "Connect a real bike for firmware tools"
+                        usb -> "Firmware tools require Bluetooth LE"
+                        else -> "Read, patch & flash over BLE"
+                    },
                     fontSize = 12.sp,
                     color = MutedColor,
                     maxLines = 1,

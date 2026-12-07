@@ -1,6 +1,7 @@
 package app.plainoss.cranklink
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -77,6 +78,8 @@ private const val Backup = "backup"
 private const val Firmware = "firmware"
 
 class MainActivity : ComponentActivity() {
+    private var onUsbIntent: (() -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -89,6 +92,10 @@ class MainActivity : ComponentActivity() {
                 surfaceContainerHighest = Color.White,
             )) {
                 val vm: AppViewModel = viewModel()
+                DisposableEffect(vm) {
+                    onUsbIntent = vm::refreshUsbAdapters
+                    onDispose { onUsbIntent = null }
+                }
                 val state by vm.controller.state.collectAsStateWithLifecycle()
                 var firmwareBusy by remember { mutableStateOf(false) }
                 val writing = state.phase == AppPhase.Saving || state.phase == AppPhase.Restoring || firmwareBusy
@@ -99,6 +106,12 @@ class MainActivity : ComponentActivity() {
                 CranklinkApp(vm, state, firmwareBusy) { firmwareBusy = it }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        onUsbIntent?.invoke()
     }
 }
 
@@ -130,12 +143,15 @@ private fun CranklinkApp(
     val demo by vm.demo.collectAsStateWithLifecycle()
     val nearby by vm.nearby.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
+    val usbAdapters by vm.usbAdapters.collectAsStateWithLifecycle()
+    val activeIsUsb by vm.activeIsUsb.collectAsStateWithLifecycle()
     val notice by vm.notice.collectAsStateWithLifecycle()
     val backups by vm.backupFiles.collectAsStateWithLifecycle()
     val backupInfo by vm.backupInfo.collectAsStateWithLifecycle()
     // One navigation: Overview is home and every other screen opens from it.
     var screen by rememberSaveable { mutableStateOf(Home) }
     var showScan by remember { mutableStateOf(false) }
+    var showUsb by remember { mutableStateOf(false) }
     var selectedBike by remember { mutableStateOf<NearbyBike?>(null) }
     var review by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
@@ -209,7 +225,17 @@ private fun CranklinkApp(
                     Spacer(Modifier.weight(1f))
                 }
                 if (connected) {
-                    StatusPill(if (demo) "DEMO" else "BLE", if (demo) Color(0xFFF1E6C5) else Lime)
+                    val linkPillLabel = when {
+                        demo -> "DEMO"
+                        state.identity?.isUsb == true -> "USB"
+                        else -> "BLE"
+                    }
+                    val linkPillColor = when {
+                        demo -> Color(0xFFF1E6C5)
+                        state.identity?.isUsb == true -> Color(0xFFD6ECE3)
+                        else -> Lime
+                    }
+                    StatusPill(linkPillLabel, linkPillColor)
                     IconButton(onClick = { disconnect = true }, enabled = !busy) {
                         Icon(Icons.Default.PowerSettingsNew, "Disconnect bike", tint = Pine)
                     }
@@ -243,7 +269,8 @@ private fun CranklinkApp(
                     if (state.phase == AppPhase.Connecting) TextButton(onClick = vm::cancelConnection) { Text("Cancel") }
                 }
             }
-            val message = state.error?.let(::userFacingError) ?: notice
+            val isUsbError = state.identity?.isUsb == true || activeIsUsb
+            val message = state.error?.let { userFacingError(it, isUsb = isUsbError) } ?: notice
             if (message != null) Card(
                 Modifier.padding(horizontal = 20.dp, vertical = 8.dp).fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFF8E8DE)),
@@ -272,7 +299,23 @@ private fun CranklinkApp(
                         demo -> "Demo backups stay in memory and disappear when you leave the demo."
                         else -> null
                     })
-                !connected -> WelcomeScreen(busy, onScan = { scan() }, onDemo = { screen = Home; vm.startDemo() }, onBackups = { screen = Backup })
+                !connected -> WelcomeScreen(
+                    busy = busy,
+                    usbCount = usbAdapters.size,
+                    onScan = { scan() },
+                    onConnectUsb = {
+                        vm.refreshUsbAdapters()
+                        val adapters = vm.usbAdapters.value
+                        if (adapters.size == 1) {
+                            screen = Home
+                            vm.connectUsb(adapters.single())
+                        } else {
+                            showUsb = true
+                        }
+                    },
+                    onDemo = { screen = Home; vm.startDemo() },
+                    onBackups = { screen = Backup },
+                )
                 screen == Home -> OverviewScreen(state, demo, !busy, onOpen = { screen = it }, onRefresh = vm::refresh, onStage = vm.controller::stage, onPreview = vm.controller::preview)
                 screen == Firmware && DEBUG_FIRMWARE_ENABLED -> DebugFirmwareScreen(
                     vm = vm,
@@ -312,6 +355,41 @@ private fun CranklinkApp(
         },
         confirmButton = { TextButton(onClick = { scan() }, enabled = !scanning) { Text("Scan again") } },
         dismissButton = { TextButton(onClick = { showScan = false; vm.stopScan() }) { Text("Close") } },
+    )
+    if (showUsb) AlertDialog(
+        onDismissRequest = { showUsb = false },
+        icon = { Icon(Icons.Default.Usb, null, tint = Pine) },
+        title = { Text("Connect via SM-PCE02 USB") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Connect an SM-PCE02 PC linkage device to this phone using a USB-C OTG adapter, then connect it to the bike’s E-TUBE port.")
+                if (usbAdapters.isEmpty()) {
+                    Text("No SM-PCE02 USB adapter detected yet.", color = Muted, fontSize = 13.sp)
+                } else {
+                    usbAdapters.forEach { adapter ->
+                        OutlinedCard(
+                            onClick = { showUsb = false; screen = Home; vm.connectUsb(adapter) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Usb, null, tint = Pine)
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Text(adapter.productName ?: "SM-PCE02 USB Adapter", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        listOfNotNull(adapter.serial?.let { "SN $it" }, adapter.deviceName).joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = Muted,
+                                    )
+                                }
+                                Icon(Icons.Default.ChevronRight, "Connect USB")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.refreshUsbAdapters() }) { Text("Check USB again") } },
+        dismissButton = { TextButton(onClick = { showUsb = false }) { Text("Close") } },
     )
     selectedBike?.let { bike ->
         PasskeyDialog(bike.name, onDismiss = { selectedBike = null }) { pin ->
@@ -413,19 +491,32 @@ private fun CranklinkApp(
 }
 
 @Composable
-private fun WelcomeScreen(busy: Boolean, onScan: () -> Unit, onDemo: () -> Unit, onBackups: () -> Unit) {
+private fun WelcomeScreen(
+    busy: Boolean,
+    usbCount: Int,
+    onScan: () -> Unit,
+    onConnectUsb: () -> Unit,
+    onDemo: () -> Unit,
+    onBackups: () -> Unit,
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        PageTitle("Connect to a bike", "Read and change Shimano STEPS drive-unit settings over Bluetooth LE.")
-        Text("Turn on the bike and enable Bluetooth connection mode on its display. Close any other app connected to the bike.", color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
-        Button(onClick = onScan, enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) {
-            Icon(Icons.AutoMirrored.Filled.BluetoothSearching, null); Spacer(Modifier.width(10.dp)); Text("Scan for bikes", fontSize = 16.sp)
-        }
-        OutlinedButton(onClick = onDemo, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) {
-            Text("Open demo")
+        PageTitle("Connect to a bike", "Read and change Shimano STEPS drive-unit settings over Bluetooth LE or wired SM-PCE02 USB.")
+        Text("Use Bluetooth LE from the bike display, or plug in an SM-PCE02 adapter via USB-C OTG to unlock region, wheel circumference, and lighting settings.", color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onScan, enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) {
+                Icon(Icons.AutoMirrored.Filled.BluetoothSearching, null); Spacer(Modifier.width(10.dp)); Text("Scan for Bluetooth bikes", fontSize = 16.sp)
+            }
+            OutlinedButton(onClick = onConnectUsb, enabled = !busy, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(16.dp)) {
+                Icon(Icons.Default.Usb, null); Spacer(Modifier.width(10.dp))
+                Text(if (usbCount > 0) "Connect via USB ($usbCount SM-PCE02 ready)" else "Connect via USB (SM-PCE02)", fontSize = 15.sp)
+            }
+            OutlinedButton(onClick = onDemo, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) {
+                Text("Open demo")
+            }
         }
         Text("The demo uses sample settings and does not connect to a bike.", color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
         TextButton(onClick = onBackups, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("View backups") }
-        Text("Experimental software. Changing settings can damage components or void warranties. Available settings depend on the motor model and firmware.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+        Text("Experimental software. Changing settings can damage components or void warranties. Available settings depend on the motor model, firmware, and connection.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
     }
 }
 
@@ -479,11 +570,11 @@ private fun OverviewScreen(state: AppState, demo: Boolean, enabled: Boolean, onO
         Card(shape = RoundedCornerShape(20.dp)) {
             NavRow("Backup & Restore", "Values saved before each write", Icons.Default.Archive) { onOpen(Backup) }
         }
-        DebugFirmwareNavRow(enabled = enabled, demo = demo, onOpen = { onOpen(Firmware) })
+        DebugFirmwareNavRow(enabled = enabled, demo = demo, usb = identity.isUsb, onOpen = { onOpen(Firmware) })
         Card(shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Drive unit details", fontWeight = FontWeight.SemiBold)
-                DetailRow("Link", if (demo) "Demo" else "Bluetooth LE")
+                DetailRow("Link", when { demo -> "Demo"; identity.isUsb -> "USB (SM-PCE02)"; else -> "Bluetooth LE" })
                 DetailRow("Settings read", "${state.values.size} (${state.unavailable.size} unavailable)")
                 DetailRow("Application version", identity.dcasVersion)
                 DetailRow("Motor controller version", identity.rxVersion)
@@ -564,6 +655,15 @@ private fun TuneScreen(tuneSection: TuneSection, state: AppState, enabled: Boole
         if (section == "oem" && filtered.isNotEmpty()) item {
             CautionCard("Installation settings and factory limits affect motor operation. Only change values you understand.")
         }
+        val usbLocked = if (state.identity?.isUsb == false) {
+            filtered.filter { !it.writable && state.bluetoothLockReason(it.name) != null }.map { it.label }
+        } else emptyList()
+        if (usbLocked.isNotEmpty()) item {
+            NoticeCard(
+                "SM-PCE02 USB required for locked settings",
+                "${listText(usbLocked)} can't be changed over this Bluetooth route. Disconnect and connect an SM-PCE02 adapter via USB-C OTG to edit ${if (usbLocked.size == 1) "it" else "them"} directly here.",
+            )
+        }
         if (filtered.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -606,8 +706,9 @@ private fun SettingEditor(setting: TuningSetting, state: AppState, onStage: (Str
                           onPreview: (String, String) -> Result<String?>, onDone: () -> Unit) {
     // Assist speed can only go as high as a region this connection may select.
     val sliderMax = if (setting.name == "speed-limit") state.reachableSpeedMax()?.coerceIn(setting.displayMin, setting.displayMax) else null
+    val destinationUsbHint = if (setting.name == "speed-limit") state.bluetoothLockReason("destination") else null
     EditSettingDialog(setting, state.staged[setting.name] ?: state.values[setting.name] ?: "", state.identity?.modelSlug,
-        sliderMax = sliderMax, preview = { value -> onPreview(setting.name, value) },
+        sliderMax = sliderMax, destinationUsbHint = destinationUsbHint, preview = { value -> onPreview(setting.name, value) },
         onDismiss = onDone, onStage = { value -> onStage(setting.name, value); onDone() },
         onUndo = if (setting.name in state.staged) { { onStage(setting.name, state.values[setting.name] ?: ""); onDone() } } else null)
 }
@@ -631,7 +732,14 @@ private fun SettingRow(setting: TuningSetting, state: AppState, enabled: Boolean
             if (!available) Text(state.unavailable[setting.name]?.let { "Not available on this unit: $it" } ?: "Not available on this unit",
                 color = Color(0xFF8A5A14), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             else if (changed) Text("Bike: ${displayValue(setting, state.values[setting.name] ?: "—", state.identity?.modelSlug)}", color = Muted, fontSize = 11.sp)
-            else if (!setting.writable) Text("Read only", color = Muted, fontSize = 11.sp)
+            else if (!setting.writable) {
+                val usbHint = state.bluetoothLockReason(setting.name)
+                Text(
+                    usbHint ?: "Read only",
+                    color = if (usbHint != null) Color(0xFF8A5A14) else Muted,
+                    fontSize = 11.sp,
+                )
+            }
         }
         val value = state.staged[setting.name] ?: state.values[setting.name] ?: "—"
         Text(displayValue(setting, value, state.identity?.modelSlug), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (changed) Color(0xFF47761C) else Pine)
@@ -649,6 +757,7 @@ private fun displayValue(setting: TuningSetting, value: String, model: String?):
 
 @Composable
 private fun EditSettingDialog(setting: TuningSetting, current: String, model: String?, sliderMax: Double? = null,
+                              destinationUsbHint: String? = null,
                               preview: (String) -> Result<String?> = { Result.success(null) },
                               onDismiss: () -> Unit, onStage: (String) -> Unit, onUndo: (() -> Unit)?) {
     var value by remember(setting.name) { mutableStateOf(setting.inputText(current)) }
@@ -702,7 +811,17 @@ private fun EditSettingDialog(setting: TuningSetting, current: String, model: St
                 if (setting.name == "tire-circumference") TirePresets(setting, value) { value = it; edited = true }
             }
             if (effect != null) Text(effect, color = Pine, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            if (setting.name == "speed-limit") Text("If your market region doesn't allow this speed, the region switches to one that does. You'll see both changes in the review before saving.", color = Muted, fontSize = 12.sp)
+            if (setting.name == "speed-limit") {
+                if (destinationUsbHint != null) {
+                    Text(
+                        "Market region is locked over Bluetooth on this bike. Connect an SM-PCE02 via USB-C OTG to change region and unlock higher speed ranges.",
+                        color = Color(0xFF8A5A14),
+                        fontSize = 12.sp,
+                    )
+                } else {
+                    Text("If your market region doesn't allow this speed, the region switches to one that does. You'll see both changes in the review before saving.", color = Muted, fontSize = 12.sp)
+                }
+            }
             if (setting.name == "destination") Text("If your assist speed isn't allowed in this region, it changes to the closest speed that is. You'll see both changes in the review before saving.", color = Muted, fontSize = 12.sp)
             Text("This updates your staged changes. The bike is written only after review.", color = Muted, fontSize = 12.sp)
         }

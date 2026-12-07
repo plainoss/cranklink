@@ -3,6 +3,7 @@
 #[cfg(feature = "debug-firmware")]
 mod debug_firmware;
 mod java_gatt;
+mod java_usb;
 
 use anyhow::{bail, ensure, Context, Result};
 use cranklink::{
@@ -28,14 +29,25 @@ use std::{
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 static BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// No CLI dispatch, component selector, raw command, USB, or firmware operation
-/// can be represented by this request type.
+/// No CLI dispatch, component selector, raw command, or firmware operation can
+/// be represented by this request type (debug builds compile in `firmware_*`
+/// ops separately behind `debug-firmware`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TransportKind {
+    #[default]
+    Ble,
+    Usb,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Connect {
         #[serde(default = "default_master_routing")]
         master: bool,
+        #[serde(default)]
+        transport: TransportKind,
     },
     Read {
         serial: String,
@@ -105,13 +117,14 @@ struct Motor {
 }
 
 impl Motor {
-    fn json(&self, master: bool) -> Value {
+    fn json(&self, master: bool, transport: &str) -> Value {
         json!({
             "model": self.model_name, "model_name": self.model_name,
             "serial": self.serial, "slot": self.slot,
             "dcas_version": self.dcas_version, "rx_version": self.rx_version,
             "settings_model": self.model.slug(), "model_series": self.series,
-            "model_unit": self.unit, "master_routing": master
+            "model_unit": self.unit, "master_routing": master,
+            "transport": transport
         })
     }
 
@@ -124,10 +137,115 @@ impl Motor {
     }
 }
 
+enum ActiveSession {
+    Ble {
+        session: BleSession,
+        transport: GlobalRef,
+    },
+    Usb {
+        session: cranklink::device::Session,
+        transport: GlobalRef,
+    },
+}
+
+impl ActiveSession {
+    fn is_usb(&self) -> bool {
+        matches!(self, Self::Usb { .. })
+    }
+
+    fn transport_name(&self) -> &'static str {
+        if self.is_usb() {
+            "usb"
+        } else {
+            "ble"
+        }
+    }
+
+    fn is_master_routing(&self) -> bool {
+        match self {
+            Self::Ble { session, .. } => session.is_master_routing(),
+            Self::Usb { .. } => false,
+        }
+    }
+
+    fn transport_ref(&self) -> &GlobalRef {
+        match self {
+            Self::Ble { transport, .. } | Self::Usb { transport, .. } => transport,
+        }
+    }
+
+    fn commands_mut(&mut self) -> &mut dyn UnitCommands {
+        match self {
+            Self::Ble { session, .. } => session,
+            Self::Usb { session, .. } => session,
+        }
+    }
+
+    #[cfg(feature = "debug-firmware")]
+    fn ble_session_mut(&mut self) -> Result<&mut BleSession> {
+        match self {
+            Self::Ble { session, .. } => Ok(session),
+            Self::Usb { .. } => {
+                bail!("debug firmware operations currently require a Bluetooth LE connection")
+            }
+        }
+    }
+
+    fn pause_settings(&mut self) -> Result<()> {
+        match self {
+            Self::Ble { session, .. } => session
+                .pause_settings_command()
+                .context("release motor after settings command"),
+            Self::Usb { session, .. } => session
+                .normal_stop()
+                .context("release motor after settings command"),
+        }
+    }
+
+    fn resume_for_settings(&mut self, slot: u8, needs_master: bool) -> Result<Identity> {
+        match self {
+            Self::Ble { session, .. } => {
+                session.resume_settings_command(needs_master || session.is_master_routing())?;
+                session.start(Some(slot))
+            }
+            Self::Usb { session, .. } => session.resume_motor(slot),
+        }
+    }
+
+    fn authenticate_unit_settings(&mut self, serial: &str) -> Result<Value> {
+        match self {
+            Self::Ble { session, .. } => session.authenticate_unit_settings(serial),
+            Self::Usb { session, .. } => session.authenticate_unit_settings(serial),
+        }
+    }
+
+    fn stop_and_close(self) -> Result<()> {
+        match self {
+            Self::Ble { mut session, .. } => {
+                let stopped = session.stop();
+                let closed = session.close();
+                stopped.context("motor PC-link cleanup was not confirmed")?;
+                closed.context("close Android GATT")
+            }
+            Self::Usb { mut session, .. } => {
+                let stopped = session.normal_stop();
+                drop(session);
+                stopped.context("motor PC-link cleanup was not confirmed")
+            }
+        }
+    }
+
+    fn cleanup_with_error(self, error: anyhow::Error) -> anyhow::Error {
+        match self.stop_and_close() {
+            Ok(()) => error,
+            Err(cleanup) => error.context(format!("cleanup could not be confirmed: {cleanup:#}")),
+        }
+    }
+}
+
 struct Active {
-    session: BleSession,
+    session: ActiveSession,
     motor: Motor,
-    java_gatt: GlobalRef,
 }
 
 // Kotlin calls JNI only from one dedicated executor. The session never crosses
@@ -211,7 +329,7 @@ fn backup_prefix(directory: &Path, serial: &str) -> PathBuf {
     }
 }
 
-fn read_identity(session: &mut BleSession, identity: &Identity) -> Result<Motor> {
+fn read_identity(session: &mut dyn UnitCommands, identity: &Identity) -> Result<Motor> {
     let stock = UnitIdentity::from_reply(identity.slot, session.model_identity(identity.slot)?)?;
     stock.require_motor()?;
     let params = motor_support::read_params(session, identity.slot, stock.model_series)?;
@@ -301,14 +419,20 @@ fn torque_constraints(
 }
 
 fn snapshot(active: &mut Active, directory: &Path, report: Option<Value>) -> Result<Value> {
-    let snapshot =
-        settings::read_ebike_for_model(&mut active.session, active.motor.slot, active.motor.model);
-    let constraints =
-        torque_constraints(&mut active.session, active.motor.slot, active.motor.model);
+    let snapshot = settings::read_ebike_for_model(
+        active.session.commands_mut(),
+        active.motor.slot,
+        active.motor.model,
+    );
+    let constraints = torque_constraints(
+        active.session.commands_mut(),
+        active.motor.slot,
+        active.motor.model,
+    );
     // Incomplete schema reads are reported per field. Any transport failure also
     // poisons the session, and pause below then rejects retention of that link.
     let mut result = json!({
-        "identity": active.motor.json(active.session.is_master_routing()),
+        "identity": active.motor.json(active.session.is_master_routing(), active.session.transport_name()),
         "schema": settings::ebike_schema_for_model(active.motor.model),
         "snapshot": snapshot,
         "backups": list_backups(directory)?
@@ -319,10 +443,7 @@ fn snapshot(active: &mut Active, directory: &Path, report: Option<Value>) -> Res
     if let Some(report) = report {
         result["report"] = report;
     }
-    active
-        .session
-        .pause_settings_command()
-        .context("release motor after settings command")?;
+    active.session.pause_settings()?;
     Ok(result)
 }
 
@@ -338,13 +459,10 @@ fn require_steps_system(detection: &SystemDetection) -> Result<()> {
 
 fn close_active() -> Result<()> {
     ACTIVE.with(|cell| {
-        let Some(mut active) = cell.borrow_mut().take() else {
+        let Some(active) = cell.borrow_mut().take() else {
             return Ok(());
         };
-        let stopped = active.session.stop();
-        let closed = active.session.close();
-        stopped.context("motor PC-link cleanup was not confirmed")?;
-        closed.context("close Android GATT")
+        active.session.stop_and_close()
     })
 }
 
@@ -356,6 +474,18 @@ fn cleanup_error(session: &mut BleSession, error: anyhow::Error) -> anyhow::Erro
         (Err(cleanup), _) | (_, Err(cleanup)) => {
             error.context(format!("cleanup could not be confirmed: {cleanup:#}"))
         }
+    }
+}
+
+fn cleanup_usb_error(
+    mut session: cranklink::device::Session,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let stopped = session.normal_stop();
+    drop(session);
+    match stopped {
+        Ok(()) => error,
+        Err(cleanup) => error.context(format!("cleanup could not be confirmed: {cleanup:#}")),
     }
 }
 
@@ -380,34 +510,72 @@ fn execute(
         close_active()?;
         return Ok(json!({"disconnected":true,"backups":list_backups(directory)?}));
     }
-    if let Request::Connect { master, .. } = request {
+    if let Request::Connect {
+        master, transport, ..
+    } = request
+    {
         close_active()?;
-        let java_gatt = env.new_global_ref(gatt)?;
-        let io = java_gatt::JavaGatt::new(env, java_gatt.clone())?;
-        let mut session = BleSession::new(Box::new(io), None)?;
-        let connected = (|| -> Result<Motor> {
-            session.authenticate()?;
-            // Read the gateway's master cache before service mode so a
-            // shifting-only system never enters master routing.
-            let detection = session.detect_system()?;
-            require_steps_system(&detection)?;
-            let effective_master = master && detection.master_series != Some(0x12);
-            session.set_master_routing(effective_master)?;
-            let identity = session.start(None)?;
-            let motor = read_identity(&mut session, &identity)?;
-            if modern(motor.model) {
-                session.authenticate_unit_settings(&motor.serial)?;
+        let transport_ref = env.new_global_ref(gatt)?;
+        let mut active = match transport {
+            TransportKind::Ble => {
+                let io = java_gatt::JavaGatt::new(env, transport_ref.clone())?;
+                let mut session = BleSession::new(Box::new(io), None)?;
+                let connected = (|| -> Result<Motor> {
+                    session.authenticate()?;
+                    // Read the gateway's master cache before service mode so a
+                    // shifting-only system never enters master routing.
+                    let detection = session.detect_system()?;
+                    require_steps_system(&detection)?;
+                    let effective_master = master && detection.master_series != Some(0x12);
+                    session.set_master_routing(effective_master)?;
+                    let identity = session.start(None)?;
+                    let motor = read_identity(&mut session, &identity)?;
+                    if modern(motor.model) {
+                        session.authenticate_unit_settings(&motor.serial)?;
+                    }
+                    Ok(motor)
+                })();
+                let motor = match connected {
+                    Ok(motor) => motor,
+                    Err(error) => return Err(cleanup_error(&mut session, error)),
+                };
+                Active {
+                    session: ActiveSession::Ble {
+                        session,
+                        transport: transport_ref,
+                    },
+                    motor,
+                }
             }
-            Ok(motor)
-        })();
-        let motor = connected.map_err(|error| cleanup_error(&mut session, error))?;
-        let mut active = Active {
-            session,
-            motor,
-            java_gatt,
+            TransportKind::Usb => {
+                let port = java_usb::JavaUsbPort::new(env, transport_ref.clone())?;
+                let mut session = cranklink::device::Session::from_port(Box::new(port), None)?;
+                let connected = (|| -> Result<Motor> {
+                    session.initialize()?;
+                    let identity = session.normal_start(None)?;
+                    let motor = read_identity(&mut session, &identity)?;
+                    if modern(motor.model) {
+                        session.authenticate_unit_settings(&motor.serial)?;
+                    }
+                    Ok(motor)
+                })();
+                let motor = match connected {
+                    Ok(motor) => motor,
+                    Err(error) => return Err(cleanup_usb_error(session, error)),
+                };
+                Active {
+                    session: ActiveSession::Usb {
+                        session,
+                        transport: transport_ref,
+                    },
+                    motor,
+                }
+            }
         };
-        let result = snapshot(&mut active, directory, None)
-            .map_err(|error| cleanup_error(&mut active.session, error))?;
+        let result = match snapshot(&mut active, directory, None) {
+            Ok(result) => result,
+            Err(error) => return Err(active.session.cleanup_with_error(error)),
+        };
         ACTIVE.with(|cell| *cell.borrow_mut() = Some(active));
         return Ok(result);
     }
@@ -433,8 +601,8 @@ fn execute(
             "request belongs to another motor; reconnect and read the selected bike"
         );
         ensure!(
-            env.is_same_object(gatt, active.java_gatt.as_obj())?,
-            "GATT connection changed; reconnect before another command"
+            env.is_same_object(gatt, active.session.transport_ref().as_obj())?,
+            "device connection changed; reconnect before another command"
         );
         #[cfg(feature = "debug-firmware")]
         match request {
@@ -488,12 +656,16 @@ fn execute(
                 changes, master, ..
             } => {
                 preflight_changes(&schema, &changes)?;
-                let needs_master = write_route(
-                    &active.motor,
-                    active.session.is_master_routing(),
-                    master,
-                    changes.keys().map(String::as_str),
-                )?;
+                let needs_master = if active.session.is_usb() {
+                    false
+                } else {
+                    write_route(
+                        &active.motor,
+                        active.session.is_master_routing(),
+                        master,
+                        changes.keys().map(String::as_str),
+                    )?
+                };
                 let needs_auth = modern(active.motor.model)
                     || changes
                         .keys()
@@ -515,12 +687,16 @@ fn execute(
                 let file = restore_path(directory, &file)?;
                 let parsed = settings::parse_restore_file(&file)?;
                 preflight_restore(&parsed, &active.motor, &schema)?;
-                let needs_master = write_route(
-                    &active.motor,
-                    active.session.is_master_routing(),
-                    master,
-                    std::iter::once(parsed.setting.as_str()),
-                )?;
+                let needs_master = if active.session.is_usb() {
+                    false
+                } else {
+                    write_route(
+                        &active.motor,
+                        active.session.is_master_routing(),
+                        master,
+                        std::iter::once(parsed.setting.as_str()),
+                    )?
+                };
                 let needs_auth = modern(active.motor.model) || spec(&schema, &parsed.setting)?.oem;
                 (
                     needs_master,
@@ -533,11 +709,10 @@ fn execute(
             }
             _ => bail!("unsupported request in active settings session"),
         };
-        active
+        let identity = active
             .session
-            .resume_settings_command(needs_master || active.session.is_master_routing())?;
-        let identity = active.session.start(Some(active.motor.slot))?;
-        let live = read_identity(&mut active.session, &identity)?;
+            .resume_for_settings(active.motor.slot, needs_master)?;
+        let live = read_identity(active.session.commands_mut(), &identity)?;
         active.motor.check_same(&live)?;
         active.motor = live.clone();
         // Revalidate against the freshly read live identity before sending keys.
@@ -558,7 +733,7 @@ fn execute(
         } else {
             let prefix = backup_prefix(directory, &live.serial);
             Some(settings::batch::run_bound(
-                &mut active.session,
+                active.session.commands_mut(),
                 live.slot,
                 &operations,
                 &prefix,
@@ -660,18 +835,18 @@ fn write_route<'a>(
                 if is_e8000_motor(motor) && matches!(*name, "destination" | "tire-circumference") {
                     if motor.dcas_version.trim().is_empty() {
                         bail!(
-                            "{} can't be changed over Bluetooth without a verified DU-E8000/DU-E8080 firmware version below 4.9.0 (4.9.0 or newer requires a wired SM-PCE02 adapter in the cranklink web app or command line).",
+                            "{} can't be changed over Bluetooth without a verified DU-E8000/DU-E8080 firmware version below 4.9.0. Connect a wired SM-PCE02 USB adapter via USB-C OTG to change it here.",
                             master_setting_label(name),
                         );
                     }
                     bail!(
-                        "{} can't be changed over Bluetooth on DU-E8000/DU-E8080 firmware {} (4.9.0 or newer requires a wired SM-PCE02 adapter in the cranklink web app or command line).",
+                        "{} can't be changed over Bluetooth on DU-E8000/DU-E8080 firmware {} (4.9.0 or newer). Connect a wired SM-PCE02 USB adapter via USB-C OTG to change it here.",
                         master_setting_label(name),
                         motor.dcas_version
                     );
                 }
                 bail!(
-                    "{} can't be changed over this Bluetooth connection on this bike. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line.",
+                    "{} can't be changed over this Bluetooth connection on this bike. Connect a wired SM-PCE02 USB adapter via USB-C OTG to change it here.",
                     master_setting_label(name)
                 );
             }

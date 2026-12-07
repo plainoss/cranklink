@@ -1,7 +1,17 @@
 package app.plainoss.cranklink
 
 import android.app.Application
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
@@ -39,17 +49,44 @@ object NativeCore {
             loaded = true
         }
     }
-    external fun invoke(gatt: AndroidGatt, request: String, backupDir: String): String
+    external fun invoke(transport: Any, request: String, backupDir: String): String
 }
 
 /** [savedAt] is when the file was stored on this phone (written, or imported). */
 data class BackupInfo(val setting: String, val before: String, val serial: String, val model: String, val savedAt: Long = 0)
 data class FirmwareProgress(val stage: String, val done: Int, val total: Int)
 
+private const val ACTION_USB_PERMISSION = "app.plainoss.cranklink.USB_PERMISSION"
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private sealed interface ActiveTransport {
+        val instance: Any
+        val isUsb: Boolean
+        fun open()
+        fun close()
+    }
+
+    private class BleTransport(val gatt: AndroidGatt) : ActiveTransport {
+        override val instance: Any get() = gatt
+        override val isUsb: Boolean get() = false
+        override fun open() = gatt.open()
+        override fun close() = gatt.close()
+    }
+
+    private class UsbTransport(val usb: AndroidUsb) : ActiveTransport {
+        override val instance: Any get() = usb
+        override val isUsb: Boolean get() = true
+        override fun open() = usb.open()
+        override fun close() = usb.close()
+    }
+
     private val nativeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val backupDir = File(application.filesDir, "backups").apply { mkdirs() }
-    @Volatile private var gatt: AndroidGatt? = null
+    @Volatile private var activeTransport: ActiveTransport? = null
+    private val _activeIsUsb = MutableStateFlow(false)
+    val activeIsUsb = _activeIsUsb.asStateFlow()
+    private val _usbAdapters = MutableStateFlow<List<UsbAdapter>>(emptyList())
+    val usbAdapters = _usbAdapters.asStateFlow()
     /** A separate in-memory bike: demo operations can never reach JNI or Bluetooth. */
     private var demoBike = DemoBike(System::currentTimeMillis)
     private val demoBackups = MutableStateFlow<List<DemoBackup>>(emptyList())
@@ -79,6 +116,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
     private var sessionJob: Job? = null
     private var disconnectQueued = false
+    private var permissionReceiver: BroadcastReceiver? = null
+    private val usbEventsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            refreshUsbAdapters()
+        }
+    }
 
     private val backend = object : AppBackend {
         override suspend fun execute(request: JsonObject): JsonObject = withContext(nativeDispatcher) {
@@ -101,7 +144,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     putJsonArray("backups") { _backupFiles.value.forEach { add(it) } }
                 } else reply
             }
-            val transport = gatt
+            val transport = activeTransport
             if (transport == null && operation == "disconnect") {
                 return@withContext buildJsonObject {
                     put("disconnected", true)
@@ -113,25 +156,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 checkNotNull(transport) { "Choose a bike before connecting." }
                 if (operation == "connect") transport.open()
                 val reply = Json.parseToJsonElement(
-                    NativeCore.invoke(transport, request.toString(), backupDir.absolutePath),
+                    NativeCore.invoke(transport.instance, request.toString(), backupDir.absolutePath),
                 ).jsonObject
                 reply["error"]?.let { error(it.jsonPrimitive.content) }
                 reply["result"]?.jsonObject ?: error("The motor returned an empty result.")
             } catch (error: Throwable) {
-                // Release any retained master session before closing a healthy
-                // radio. Native failures may already have performed this cleanup.
+                // Release any retained session before closing a healthy link.
+                // Native failures may already have performed this cleanup.
                 if (error !is LinkageError && transport != null) {
-                    runCatching { NativeCore.invoke(transport, "{\"op\":\"disconnect\"}", backupDir.absolutePath) }
+                    runCatching { NativeCore.invoke(transport.instance, "{\"op\":\"disconnect\"}", backupDir.absolutePath) }
                 }
                 transport?.close()
                 if (error is LinkageError) throw IllegalStateException(
-                    "This app build is missing Bluetooth support. Install a complete APK for this device.", error,
+                    "This app build is missing native support. Install a complete APK for this device.", error,
                 )
                 throw error
             } finally {
                 if (operation == "disconnect") {
                     transport?.close()
-                    if (gatt === transport) gatt = null
+                    if (activeTransport === transport) {
+                        activeTransport = null
+                        _activeIsUsb.value = false
+                    }
                 }
                 updateBackups()
             }
@@ -139,7 +185,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
     val controller = SessionController(backend)
 
-    init { viewModelScope.launch { updateBackups() } }
+    init {
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        ContextCompat.registerReceiver(getApplication(), usbEventsReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        refreshUsbAdapters()
+        viewModelScope.launch { updateBackups() }
+    }
+
+    fun refreshUsbAdapters() {
+        _usbAdapters.value = listSmPce02Adapters(getApplication())
+    }
 
     fun scan() {
         stopScan()
@@ -174,23 +232,94 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!canConnect()) return
         stopScan()
         _demo.value = false
-        lateinit var transport: AndroidGatt
-        transport = AndroidGatt(
+        _activeIsUsb.value = false
+        lateinit var transport: BleTransport
+        val androidGatt = AndroidGatt(
             getApplication(),
             bike.address,
             pin,
             onProgressUpdate = { stage, done, total -> _firmwareProgress.value = FirmwareProgress(stage, done, total) },
             onDisconnected = { message -> transportLost(transport, message) },
         )
-        gatt = transport
+        transport = BleTransport(androidGatt)
+        activeTransport = transport
         run { controller.connect() }
+    }
+
+    fun connectUsb(adapter: UsbAdapter) {
+        if (!canConnect()) return
+        val app = getApplication<Application>()
+        val usbManager = app.getSystemService(UsbManager::class.java)
+        if (usbManager == null) {
+            _notice.value = "Android USB Host service is unavailable on this device."
+            return
+        }
+        val device = usbManager.deviceList.values.firstOrNull { it.deviceId == adapter.deviceId && it.isSmPce02() }
+        if (device == null) {
+            refreshUsbAdapters()
+            _notice.value = "SM-PCE02 adapter was not found. Check your USB-C OTG cable and try again."
+            return
+        }
+        if (usbManager.hasPermission(device)) {
+            startUsbSession(device)
+            return
+        }
+        clearPermissionReceiver()
+        val targetDeviceId = device.deviceId
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != ACTION_USB_PERMISSION) return
+                val grantedDevice = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                if (grantedDevice != null && grantedDevice.deviceId != targetDeviceId) return
+                clearPermissionReceiver()
+                refreshUsbAdapters()
+                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                val target = grantedDevice ?: usbManager.deviceList.values.firstOrNull { it.deviceId == targetDeviceId && it.isSmPce02() }
+                if (granted && target != null) {
+                    startUsbSession(target)
+                } else {
+                    _notice.value = "Allow USB access to connect to the SM-PCE02 adapter."
+                }
+            }
+        }
+        permissionReceiver = receiver
+        ContextCompat.registerReceiver(app, receiver, IntentFilter(ACTION_USB_PERMISSION), ContextCompat.RECEIVER_NOT_EXPORTED)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val pending = PendingIntent.getBroadcast(
+            app,
+            targetDeviceId,
+            Intent(ACTION_USB_PERMISSION).setPackage(app.packageName),
+            flags,
+        )
+        usbManager.requestPermission(device, pending)
+    }
+
+    private fun startUsbSession(device: UsbDevice) {
+        stopScan()
+        _demo.value = false
+        _notice.value = null
+        _activeIsUsb.value = true
+        lateinit var transport: UsbTransport
+        val androidUsb = AndroidUsb(getApplication(), device) { message ->
+            transportLost(transport, message)
+        }
+        transport = UsbTransport(androidUsb)
+        activeTransport = transport
+        run { controller.connect(master = false, transport = "usb") }
+    }
+
+    private fun clearPermissionReceiver() {
+        val existing = permissionReceiver ?: return
+        permissionReceiver = null
+        runCatching { getApplication<Application>().unregisterReceiver(existing) }
     }
 
     fun startDemo() {
         if (!canConnect()) return
         stopScan()
-        gatt?.close()
-        gatt = null
+        activeTransport?.close()
+        activeTransport = null
+        _activeIsUsb.value = false
         demoBike = DemoBike(System::currentTimeMillis)
         demoBackups.value = emptyList()
         _demo.value = true
@@ -230,14 +359,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val result = withContext(nativeDispatcher) {
                 NativeCore.ensureLoaded()
-                val existing = gatt
+                val existing = activeTransport
                 if (requiresBike) {
                     checkNotNull(existing) { "Connect a real bike before running firmware operations." }
+                    check(!existing.isUsb) { "Firmware tools require a Bluetooth LE connection." }
                 }
-                val transport = existing ?: AndroidGatt(getApplication(), "00:00:00:00:00:00", "000000")
+                val transportInstance = existing?.instance
+                    ?: AndroidGatt(getApplication(), "00:00:00:00:00:00", "000000")
                 try {
                     val reply = Json.parseToJsonElement(
-                        NativeCore.invoke(transport, request.toString(), backupDir.absolutePath),
+                        NativeCore.invoke(transportInstance, request.toString(), backupDir.absolutePath),
                     ).jsonObject
                     reply["error"]?.let {
                         if (requiresBike) resetSession = true
@@ -249,7 +380,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     res
                 } finally {
-                    if (existing == null) transport.close()
+                    if (existing == null && transportInstance is AndroidGatt) transportInstance.close()
                 }
             }
             return result
@@ -299,7 +430,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun releaseSession() {
-        val transport = gatt
+        val transport = activeTransport
         val demo = _demo.value
         try {
             controller.disconnect()
@@ -307,20 +438,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (demo) controller.acknowledgeRestart()
         } finally {
             transport?.close()
-            if (gatt === transport) gatt = null
+            if (activeTransport === transport) {
+                activeTransport = null
+                _activeIsUsb.value = false
+            }
             _demo.value = false
         }
     }
 
-    private fun transportLost(transport: AndroidGatt, message: String) {
+    private fun transportLost(transport: ActiveTransport, message: String) {
         viewModelScope.launch {
             // A busy operation handles its own uncertain result. Waiting also covers a loss
             // racing the last successful readback before that operation publishes Ready.
             sessionJob?.join()
-            if (gatt !== transport || _demo.value || controller.state.value.phase != AppPhase.Ready) return@launch
+            if (activeTransport !== transport || _demo.value || controller.state.value.phase != AppPhase.Ready) return@launch
             releaseSession()
             controller.dismissError() // A missing remote link can make protocol cleanup unconfirmable.
-            _notice.value = "Bluetooth link lost. Reconnect to read your bike again. $message"
+            _notice.value = if (transport.isUsb) {
+                "SM-PCE02 USB connection lost. Reconnect to read your bike again. $message"
+            } else {
+                "Bluetooth link lost. Reconnect to read your bike again. $message"
+            }
         }
     }
 
@@ -416,8 +554,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         stopScan()
+        clearPermissionReceiver()
+        runCatching { getApplication<Application>().unregisterReceiver(usbEventsReceiver) }
         // Let any bounded native operation finish before closing a healthy
-        // radio: master routing must be restored through that connection.
+        // link: master routing / PC-link stop must be restored through that connection.
         // Outlive viewModelScope cancellation and wait for the controller's
         // operation lock before releasing master routing on its JNI worker.
         CoroutineScope(SupervisorJob() + nativeDispatcher).launch {

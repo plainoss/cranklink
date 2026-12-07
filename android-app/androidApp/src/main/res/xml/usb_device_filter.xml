@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shimano SM-PCE02 (0x1E44:0x7151) -->
+    <usb-device vendor-id="7748" product-id="29009" />
+</resources>

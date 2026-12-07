@@ -212,7 +212,7 @@ fn save_pre_flash_backup(active: &mut Active, directory: &Path, live: &Motor) ->
         live.serial,
         cranklink::platform::now_ms()
     ));
-    let snap = settings::read_ebike_for_model(&mut active.session, live.slot, live.model);
+    let snap = settings::read_ebike_for_model(active.session.commands_mut(), live.slot, live.model);
     let payload = serde_json::to_vec_pretty(&json!({
         "format": "cranklink-pre-flash-backup-v1",
         "serial": live.serial,
@@ -227,11 +227,10 @@ fn save_pre_flash_backup(active: &mut Active, directory: &Path, live: &Motor) ->
 }
 
 fn refresh_live_motor(active: &mut Active, require_master: bool) -> Result<Motor> {
-    active
-        .session
-        .resume_settings_command(require_master || active.session.is_master_routing())?;
-    let identity = active.session.start(Some(active.motor.slot))?;
-    let live = read_identity(&mut active.session, &identity)?;
+    let session = active.session.ble_session_mut()?;
+    session.resume_settings_command(require_master || session.is_master_routing())?;
+    let identity = session.start(Some(active.motor.slot))?;
+    let live = read_identity(session, &identity)?;
     active.motor.check_same(&live)?;
     active.motor = live.clone();
     Ok(live)
@@ -248,12 +247,12 @@ pub(crate) fn read_flash(
     directory: &Path,
 ) -> Result<Value> {
     let live = refresh_live_motor(active, false)?;
-    let bytes =
-        active
-            .session
-            .read_dcasx_application_flash(live.slot, live.series, |done, total| {
-                emit_progress(env, gatt, "read_flash", done, total)
-            })?;
+    let bytes = {
+        let session = active.session.ble_session_mut()?;
+        session.read_dcasx_application_flash(live.slot, live.series, |done, total| {
+            emit_progress(env, gatt, "read_flash", done, total)
+        })?
+    };
     let fw = Firmware::from_bytes(&bytes)?;
     let insp = speed_patch::inspect_image(&fw.data)?;
     let dumps_dir = ensure_subdir(directory, DUMPS_DIR)?;
@@ -267,6 +266,7 @@ pub(crate) fn read_flash(
 
     active
         .session
+        .ble_session_mut()?
         .pause_settings_command()
         .context("pause motor after flash readback")?;
 
@@ -289,7 +289,7 @@ fn flash_dcas_image(
     journal: &FlashJournal,
 ) -> Result<Value> {
     ensure!(
-        active.session.is_master_routing(),
+        active.session.ble_session_mut()?.is_master_routing(),
         "BLE firmware flashing requires a master-routed gateway session"
     );
     ensure!(
@@ -310,10 +310,10 @@ fn flash_dcas_image(
         &json!({"path": pre_backup.display().to_string(), "serial": live.serial}),
     )?;
 
+    let session = active.session.ble_session_mut()?;
     if rx_fw.is_some() {
-        let mut probe_link = active
-            .session
-            .motor_firmware_with_policy(&expected_serial, allow_unverified_model)?;
+        let mut probe_link =
+            session.motor_firmware_with_policy(&expected_serial, allow_unverified_model)?;
         let rx_boot = match probe_link.enter_rx() {
             Ok(boot) => boot,
             Err(e) => {
@@ -324,14 +324,12 @@ fn flash_dcas_image(
         journal.record("rx-boot-before", &json!(rx_boot))?;
         probe_link.reset_rx()?;
         probe_link.application_return()?;
-        let checked_id = active.session.start(Some(live.slot))?;
-        let checked = read_identity(&mut active.session, &checked_id)?;
+        let checked_id = session.start(Some(live.slot))?;
+        let checked = read_identity(session, &checked_id)?;
         live.check_same(&checked)?;
     }
 
-    let mut link = active
-        .session
-        .motor_firmware_with_policy(&expected_serial, allow_unverified_model)?;
+    let mut link = session.motor_firmware_with_policy(&expected_serial, allow_unverified_model)?;
     let boot = link.enter_dcas()?;
     journal.record("dcas-boot-before", &json!(boot))?;
 
@@ -360,9 +358,8 @@ fn flash_dcas_image(
 
     let mut rx_receipt = None;
     if let Some(m) = rx_fw {
-        let mut rx_link = active
-            .session
-            .motor_firmware_with_policy(&expected_serial, allow_unverified_model)?;
+        let mut rx_link =
+            session.motor_firmware_with_policy(&expected_serial, allow_unverified_model)?;
         let rx_boot = match rx_link.enter_rx() {
             Ok(boot) => boot,
             Err(e) => {
@@ -379,13 +376,12 @@ fn flash_dcas_image(
         rx_receipt = Some(receipt);
     }
 
-    let post_identity = active
-        .session
+    let post_identity = session
         .start(Some(live.slot))
         .ok()
-        .and_then(|id| read_identity(&mut active.session, &id).ok());
+        .and_then(|id| read_identity(session, &id).ok());
     if let Some(ref post) = post_identity {
-        let _ = journal.record("verified", &post.json(true));
+        let _ = journal.record("verified", &post.json(true, "ble"));
     }
 
     Ok(json!({
@@ -394,7 +390,7 @@ fn flash_dcas_image(
         "serial": live.serial,
         "dcas_receipt": d_receipt,
         "rx_receipt": rx_receipt,
-        "post_identity": post_identity.as_ref().map(|m| m.json(true)),
+        "post_identity": post_identity.as_ref().map(|m| m.json(true, "ble")),
         "journal": journal.path.file_name().and_then(|s| s.to_str()),
         "backup": pre_backup.file_name().and_then(|s| s.to_str()),
         "backups": list_backups(directory)?,

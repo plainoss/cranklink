@@ -21,7 +21,11 @@ data class MotorIdentity(
     val modelSeries: Int,
     /** The gateway routed this session as bus master; the bike needs a restart afterwards. */
     val masterRouting: Boolean = false,
-)
+    /** Underlying adapter transport: `"ble"` or `"usb"`. */
+    val transport: String = "ble",
+) {
+    val isUsb: Boolean get() = transport == "usb"
+}
 
 data class TuningSetting(
     val name: String,
@@ -51,7 +55,7 @@ data class AppState(
     val staged: Map<String, String> = emptyMap(),
     val backups: List<String> = emptyList(),
     val error: String? = null,
-    val status: String = "Connect to your STEPS bike over Bluetooth.",
+    val status: String = "Connect to your STEPS bike over Bluetooth or USB.",
     /** A master-routing session ended; the rider must turn the bike off and on to ride. */
     val restartBike: Boolean = false,
 )
