@@ -9,7 +9,7 @@ use std::{fmt, path::Path};
 const MARKER: [u8; 16] = [
     0x6f, 0x1b, 0x52, 0x9d, 0x84, 0x7c, 0x17, 0xdb, 0xd7, 0x2a, 0xf3, 0xd3, 0x37, 0xcb, 0x3c, 0xc3,
 ];
-pub(crate) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Version(pub [u8; 4]);
