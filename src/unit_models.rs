@@ -551,6 +551,15 @@ pub const UNIT_MODELS: &[UnitModel] = &[
         part: Some(7),
         model_params: None,
     },
+    // Junction A shares the Di2 display/junction role (unit 2) with SM-EW67-A-E.
+    // Observed on hardware with EW-RS910 listed by E-TUBE: raw stock 11/02.
+    UnitModel {
+        series: 0x11,
+        unit: 0x02,
+        name: "EW-RS910",
+        part: None,
+        model_params: None,
+    },
     UnitModel {
         series: 0x11,
         unit: 0x03,
@@ -1548,6 +1557,7 @@ mod tests {
         assert_eq!(identify(0x23, 1, Some(16), None), Some("EW-SW300"));
         assert_eq!(identify(0x21, 1, Some(11), None), Some("SW-E7000-L"));
         assert_eq!(identify(0x21, 1, Some(2), None), Some("SW-E7000-R"));
+        assert_eq!(identify(0x11, 2, None, None), Some("EW-RS910"));
     }
 
     #[test]
