@@ -551,6 +551,15 @@ pub const UNIT_MODELS: &[UnitModel] = &[
         part: Some(7),
         model_params: None,
     },
+    // Junction A shares the Di2 display/junction role (unit 2) with SM-EW67-A-E.
+    // Observed on hardware with EW-RS910 listed by E-TUBE: raw stock 11/02.
+    UnitModel {
+        series: 0x11,
+        unit: 0x02,
+        name: "EW-RS910",
+        part: None,
+        model_params: None,
+    },
     UnitModel {
         series: 0x11,
         unit: 0x03,
@@ -1384,6 +1393,112 @@ pub const UNIT_MODELS: &[UnitModel] = &[
         part: Some(12),
         model_params: None,
     },
+    // Stock identities from E-TUBE's legacy desktop unit definitions.
+    UnitModel {
+        series: 0x20,
+        unit: 0x09,
+        name: "SM-PCE02",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x05,
+        unit: 0x00,
+        name: "SM-BTR2",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x0b,
+        unit: 0x00,
+        name: "EW-EX010",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x0d,
+        unit: 0x00,
+        name: "EW-EX020",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x06,
+        unit: 0x02,
+        name: "SC-S705",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x08,
+        unit: 0x02,
+        name: "SC-E6000",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x0c,
+        unit: 0x02,
+        name: "SC-E6010",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x10,
+        unit: 0x02,
+        name: "SC-MT800",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x24,
+        unit: 0x02,
+        name: "SC-E5000",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x26,
+        unit: 0x02,
+        name: "SC-E5003",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x04,
+        unit: 0x02,
+        name: "SM-EW90-A",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x05,
+        unit: 0x02,
+        name: "SM-EW90-B",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x11,
+        unit: 0x0a,
+        name: "FC-R9100-P",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x25,
+        unit: 0x0a,
+        name: "FC-R9200-P",
+        part: None,
+        model_params: None,
+    },
+    UnitModel {
+        series: 0x27,
+        unit: 0x0a,
+        name: "FC-R8100-P",
+        part: None,
+        model_params: None,
+    },
 ];
 
 /// Resolve only with identity data supplied by the current discovery session.
@@ -1548,6 +1663,10 @@ mod tests {
         assert_eq!(identify(0x23, 1, Some(16), None), Some("EW-SW300"));
         assert_eq!(identify(0x21, 1, Some(11), None), Some("SW-E7000-L"));
         assert_eq!(identify(0x21, 1, Some(2), None), Some("SW-E7000-R"));
+        assert_eq!(identify(0x11, 2, None, None), Some("EW-RS910"));
+        assert_eq!(identify(0x04, 2, None, None), Some("SM-EW90-A"));
+        assert_eq!(identify(0x10, 2, None, None), Some("SC-MT800"));
+        assert_eq!(identify(0x11, 0x0a, None, None), Some("FC-R9100-P"));
     }
 
     #[test]
