@@ -3,47 +3,16 @@ set -euo pipefail
 
 APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE=release
-DEBUG_FIRMWARE=0
-OUT_DIR=""
-
-while [[ "$#" -gt 0 ]]; do
-  case "$1" in
-    --debug)
-      PROFILE=debug
-      shift
-      ;;
-    --release)
-      PROFILE=release
-      shift
-      ;;
-    --debug-firmware)
-      DEBUG_FIRMWARE=1
-      shift
-      ;;
-    --out-dir)
-      [[ "$#" -ge 2 ]] || { echo "Missing value for --out-dir" >&2; exit 2; }
-      OUT_DIR="$2"
-      shift 2
-      ;;
-    *)
-      echo "Usage: $0 [--release|--debug] [--debug-firmware] [--out-dir DIR]" >&2
-      exit 2
-      ;;
-  esac
-done
-
-if [[ -z "$OUT_DIR" ]]; then
-  if [[ "$DEBUG_FIRMWARE" -eq 1 ]]; then
-    OUT_DIR="$APP_ROOT/androidApp/src/debug/jniLibs"
-  else
-    OUT_DIR="$APP_ROOT/androidApp/src/release/jniLibs"
-  fi
-elif [[ "$OUT_DIR" != /* ]]; then
-  OUT_DIR="$APP_ROOT/$OUT_DIR"
+if [[ "${1:-}" == "--debug" ]]; then
+  PROFILE=debug
+  shift
+elif [[ "${1:-}" == "--release" ]]; then
+  shift
 fi
-
-# Clear legacy shared jniLibs so debug and release builds never collide on duplicate .so files.
-rm -rf "$APP_ROOT/androidApp/src/main/jniLibs"
+if [[ "$#" -ne 0 ]]; then
+  echo "Usage: $0 [--release|--debug]" >&2
+  exit 2
+fi
 
 SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$SDK_ROOT" && -f "$APP_ROOT/local.properties" ]]; then
@@ -89,15 +58,12 @@ for TARGET in aarch64-linux-android x86_64-linux-android; do
   if [[ "$PROFILE" == release ]]; then
     CARGO_ARGUMENTS+=(--release)
   fi
-  if [[ "$DEBUG_FIRMWARE" -eq 1 ]]; then
-    CARGO_ARGUMENTS+=(--features debug-firmware)
-  fi
   cargo "${CARGO_ARGUMENTS[@]}"
   case "$TARGET" in
     aarch64-linux-android) ABI=arm64-v8a ;;
     x86_64-linux-android) ABI=x86_64 ;;
   esac
-  OUTPUT="$OUT_DIR/$ABI"
+  OUTPUT="$APP_ROOT/androidApp/src/main/jniLibs/$ABI"
   mkdir -p "$OUTPUT"
   cp "$APP_ROOT/native/target/$TARGET/$PROFILE/libcranklink_android.so" "$OUTPUT/libcranklink_android.so"
 done

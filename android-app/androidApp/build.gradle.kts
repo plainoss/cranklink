@@ -50,10 +50,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    buildFeatures {
-        compose = true
-        buildConfig = true
-    }
+    buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -81,36 +78,17 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }
 
-val nativeInputs = listOf(
-    fileTree(rootProject.file("native/src")),
-    fileTree(rootProject.file("../src")),
-    rootProject.file("native/Cargo.toml"),
-    rootProject.file("native/Cargo.lock"),
-    rootProject.file("../Cargo.toml"),
-    rootProject.file("../Cargo.lock"),
-    rootProject.file("scripts/build-native.sh"),
-)
-
-val buildNativeDebug by tasks.registering(Exec::class) {
+val buildNative by tasks.registering(Exec::class) {
     group = "build"
-    description = "Build the debug-firmware-enabled BLE native library for arm64 and x86_64"
+    description = "Build the BLE and USB settings core for arm64 and the Android emulator"
     workingDir(rootProject.projectDir)
-    commandLine("bash", "scripts/build-native.sh", "--release", "--debug-firmware", "--out-dir", "androidApp/src/debug/jniLibs")
-    inputs.files(nativeInputs)
-    outputs.files("src/debug/jniLibs/arm64-v8a/libcranklink_android.so", "src/debug/jniLibs/x86_64/libcranklink_android.so")
+    commandLine("bash", "scripts/build-native.sh", "--release")
+    inputs.files(fileTree(rootProject.file("native/src")), fileTree(rootProject.file("../src")))
+    inputs.files(rootProject.file("native/Cargo.toml"), rootProject.file("native/Cargo.lock"),
+        rootProject.file("../Cargo.toml"), rootProject.file("../Cargo.lock"), rootProject.file("scripts/build-native.sh"))
+    outputs.files("src/main/jniLibs/arm64-v8a/libcranklink_android.so", "src/main/jniLibs/x86_64/libcranklink_android.so")
 }
-
-val buildNativeRelease by tasks.registering(Exec::class) {
-    group = "build"
-    description = "Build the settings-only BLE native library for arm64 and x86_64"
-    workingDir(rootProject.projectDir)
-    commandLine("bash", "scripts/build-native.sh", "--release", "--out-dir", "androidApp/src/release/jniLibs")
-    inputs.files(nativeInputs)
-    outputs.files("src/release/jniLibs/arm64-v8a/libcranklink_android.so", "src/release/jniLibs/x86_64/libcranklink_android.so")
-}
-
-tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(buildNativeDebug) }
+tasks.named("preBuild").configure { dependsOn(buildNative) }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-    dependsOn(buildNativeRelease)
     doFirst { check(hasReleaseSigning) { "Release signing requires: ${signingVariables.joinToString()}" } }
 }

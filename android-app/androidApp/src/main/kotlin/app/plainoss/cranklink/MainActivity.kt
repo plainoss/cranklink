@@ -75,7 +75,6 @@ private val TuneSections = listOf(
 
 private const val Home = "home"
 private const val Backup = "backup"
-private const val Firmware = "firmware"
 
 class MainActivity : ComponentActivity() {
     private var onUsbIntent: (() -> Unit)? = null
@@ -97,13 +96,12 @@ class MainActivity : ComponentActivity() {
                     onDispose { onUsbIntent = null }
                 }
                 val state by vm.controller.state.collectAsStateWithLifecycle()
-                var firmwareBusy by remember { mutableStateOf(false) }
-                val writing = state.phase == AppPhase.Saving || state.phase == AppPhase.Restoring || firmwareBusy
+                val writing = state.phase == AppPhase.Saving || state.phase == AppPhase.Restoring
                 DisposableEffect(writing) {
                     if (writing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                 }
-                CranklinkApp(vm, state, firmwareBusy) { firmwareBusy = it }
+                CranklinkApp(vm, state)
             }
         }
     }
@@ -116,12 +114,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CranklinkApp(
-    vm: AppViewModel,
-    state: AppState,
-    firmwareBusy: Boolean = false,
-    onFirmwareBusyChange: (Boolean) -> Unit = {},
-) {
+private fun CranklinkApp(vm: AppViewModel, state: AppState) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("safety", android.content.Context.MODE_PRIVATE) }
     var riskAccepted by remember { mutableStateOf(preferences.getBoolean("risk_accepted", false)) }
@@ -159,13 +152,12 @@ private fun CranklinkApp(
     var disconnectAfterSave by remember { mutableStateOf(false) }
     var restoreFile by remember { mutableStateOf<String?>(null) }
     var exportFile by remember { mutableStateOf<String?>(null) }
-    val busy = state.phase !in listOf(AppPhase.Ready, AppPhase.Disconnected) || firmwareBusy
+    val busy = state.phase !in listOf(AppPhase.Ready, AppPhase.Disconnected)
     val connected = state.identity != null
     // A session can end on any screen; only Backup & Restore works without a bike.
     LaunchedEffect(connected) { if (!connected && screen != Backup) screen = Home }
     BackHandler(enabled = connected || busy || screen != Home) {
         when {
-            firmwareBusy -> vm.showNotice("Wait for the current firmware operation to finish.")
             screen != Home -> screen = Home
             state.phase == AppPhase.Saving || state.phase == AppPhase.Restoring || state.phase == AppPhase.Disconnecting ->
                 vm.showNotice("Wait for the current operation to finish before disconnecting.")
@@ -207,7 +199,6 @@ private fun CranklinkApp(
         topBar = {
             val title = when (screen) {
                 Backup -> "Backup & Restore"
-                Firmware -> if (DEBUG_FIRMWARE_ENABLED) "Firmware (Debug)" else null
                 else -> TuneSections.find { it.id == screen }?.title
             }
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = if (title != null) 8.dp else 24.dp, end = 24.dp, top = 17.dp, bottom = 17.dp),
@@ -317,13 +308,6 @@ private fun CranklinkApp(
                     onBackups = { screen = Backup },
                 )
                 screen == Home -> OverviewScreen(state, demo, !busy, onOpen = { screen = it }, onRefresh = vm::refresh, onStage = vm.controller::stage, onPreview = vm.controller::preview)
-                screen == Firmware && DEBUG_FIRMWARE_ENABLED -> DebugFirmwareScreen(
-                    vm = vm,
-                    identity = state.identity!!,
-                    busy = busy,
-                    onBusyChange = onFirmwareBusyChange,
-                    onNotice = vm::showNotice,
-                )
                 else -> TuneScreen(TuneSections.firstOrNull { it.id == screen } ?: TuneSections.first(), state, enabled = !busy, onStage = vm.controller::stage, onPreview = vm.controller::preview)
             }
         }
@@ -570,7 +554,6 @@ private fun OverviewScreen(state: AppState, demo: Boolean, enabled: Boolean, onO
         Card(shape = RoundedCornerShape(20.dp)) {
             NavRow("Backup & Restore", "Values saved before each write", Icons.Default.Archive) { onOpen(Backup) }
         }
-        DebugFirmwareNavRow(enabled = enabled, demo = demo, usb = identity.isUsb, onOpen = { onOpen(Firmware) })
         Card(shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Drive unit details", fontWeight = FontWeight.SemiBold)

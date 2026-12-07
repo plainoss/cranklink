@@ -42,32 +42,6 @@ impl JavaGatt {
         Ok(io)
     }
 
-    #[cfg(feature = "debug-firmware")]
-    pub(crate) fn emit_progress(
-        env: &mut JNIEnv<'_>,
-        gatt: &JObject<'_>,
-        stage: &str,
-        done: usize,
-        total: usize,
-    ) {
-        let _ = env.with_local_frame(8, |env| {
-            if let Ok(stage_str) = env.new_string(stage) {
-                let _ = env.call_method(
-                    gatt,
-                    "onProgress",
-                    "(Ljava/lang/String;II)V",
-                    &[
-                        JValue::Object(stage_str.as_ref()),
-                        JValue::Int(done.min(i32::MAX as usize) as i32),
-                        JValue::Int(total.min(i32::MAX as usize) as i32),
-                    ],
-                );
-            }
-            let _ = env.exception_clear();
-            Ok::<(), jni::errors::Error>(())
-        });
-    }
-
     fn call<T>(
         &self,
         call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> jni::errors::Result<T>,
