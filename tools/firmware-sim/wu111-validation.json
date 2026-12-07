@@ -1,0 +1,62 @@
+{
+  "fixture": "wu111-bench-2026-12-07.json",
+  "firmware_executed": false,
+  "cases": {
+    "detect-system": {
+      "frames_match": true,
+      "first_mismatch": null,
+      "got": null,
+      "want": null,
+      "exit_match": true,
+      "error_match": true,
+      "sim_error": null,
+      "peer_failures": [],
+      "frames": 7
+    },
+    "units-normal": {
+      "frames_match": true,
+      "first_mismatch": null,
+      "got": null,
+      "want": null,
+      "exit_match": true,
+      "error_match": true,
+      "sim_error": "BLE response timeout or notification overflow; reconnect before another command",
+      "peer_failures": [],
+      "frames": 18
+    },
+    "units-master": {
+      "frames_match": true,
+      "first_mismatch": null,
+      "got": null,
+      "want": null,
+      "exit_match": true,
+      "error_match": true,
+      "sim_error": "BLE master setup through EW-WU111, gateway firmware 4.6.0.0: BLE master PnP found no remote components",
+      "peer_failures": [],
+      "frames": 21
+    },
+    "units-master-repeat": {
+      "frames_match": true,
+      "first_mismatch": null,
+      "got": null,
+      "want": null,
+      "exit_match": true,
+      "error_match": true,
+      "sim_error": "BLE master setup through EW-WU111, gateway firmware 4.6.0.0: BLE master PnP found no remote components",
+      "peer_failures": [],
+      "frames": 21
+    },
+    "wu-settings-normal": {
+      "frames_match": true,
+      "first_mismatch": null,
+      "got": null,
+      "want": null,
+      "exit_match": true,
+      "error_match": true,
+      "sim_error": "BLE response timeout or notification overflow; reconnect before another command",
+      "peer_failures": [],
+      "frames": 18
+    }
+  },
+  "passed": true
+}

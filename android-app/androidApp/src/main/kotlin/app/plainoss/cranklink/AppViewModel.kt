@@ -173,7 +173,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     transport?.close()
                     if (activeTransport === transport) {
                         activeTransport = null
-                        _activeIsUsb.value = false
                     }
                 }
                 updateBackups()
@@ -187,7 +186,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        ContextCompat.registerReceiver(getApplication(), usbEventsReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(getApplication(), usbEventsReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         refreshUsbAdapters()
         viewModelScope.launch { updateBackups() }
     }
@@ -227,6 +226,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connect(bike: NearbyBike, pin: String) {
         if (!canConnect()) return
+        clearPermissionReceiver()
         stopScan()
         _demo.value = false
         _activeIsUsb.value = false
@@ -291,6 +291,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startUsbSession(device: UsbDevice) {
+        if (!canConnect()) return
         stopScan()
         _demo.value = false
         _notice.value = null
@@ -312,6 +313,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startDemo() {
         if (!canConnect()) return
+        clearPermissionReceiver()
         stopScan()
         activeTransport?.close()
         activeTransport = null
@@ -373,7 +375,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             transport?.close()
             if (activeTransport === transport) {
                 activeTransport = null
-                _activeIsUsb.value = false
+                if (controller.state.value.error == null) {
+                    _activeIsUsb.value = false
+                }
             }
             _demo.value = false
         }

@@ -141,30 +141,48 @@ class AndroidUsb(
                     error("FTDI UART setup request $reqHex/$valHex failed ($rc).")
                 }
             }
+            if (synchronized(lock) { closed }) {
+                runCatching { conn.releaseInterface(iface) }
+                runCatching { conn.close() }
+                return
+            }
             ContextCompat.registerReceiver(
                 context,
                 detachReceiver,
                 IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED),
-                ContextCompat.RECEIVER_EXPORTED,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
-            synchronized(lock) {
-                if (closed) {
-                    conn.releaseInterface(iface)
-                    conn.close()
-                    return
-                }
-                connection = conn
-                usbInterface = iface
-                inEndpoint = bulkIn
-                outEndpoint = bulkOut
+            val alreadyClosed = synchronized(lock) {
                 receiverRegistered = true
+                if (closed) {
+                    true
+                } else {
+                    connection = conn
+                    usbInterface = iface
+                    inEndpoint = bulkIn
+                    outEndpoint = bulkOut
+                    false
+                }
+            }
+            if (alreadyClosed) {
+                unregisterReceiver()
+                runCatching { conn.releaseInterface(iface) }
+                runCatching { conn.close() }
+                return
             }
             val thread = Thread({ runReceivePump(conn, bulkIn) }, "SM-PCE02 USB receive").apply {
                 isDaemon = true
-                start()
             }
-            synchronized(lock) {
-                pumpThread = thread
+            val shouldStart = synchronized(lock) {
+                if (closed) {
+                    false
+                } else {
+                    pumpThread = thread
+                    true
+                }
+            }
+            if (shouldStart) {
+                thread.start()
             }
         } catch (t: Throwable) {
             runCatching { conn.releaseInterface(iface) }
@@ -288,15 +306,18 @@ class AndroidUsb(
     fun close() {
         val conn: UsbDeviceConnection?
         val iface: UsbInterface?
+        val thread: Thread?
         synchronized(lock) {
             if (closed) return
             closed = true
             conn = connection
             iface = usbInterface
+            thread = pumpThread
             connection = null
             usbInterface = null
             inEndpoint = null
             outEndpoint = null
+            pumpThread = null
             rxQueue.clear()
             lock.notifyAll()
         }
@@ -305,10 +326,7 @@ class AndroidUsb(
             runCatching { conn.releaseInterface(iface) }
         }
         runCatching { conn?.close() }
-        pumpThread?.let { thread ->
-            runCatching { thread.join(250) }
-        }
-        pumpThread = null
+        thread?.let { runCatching { it.join(250) } }
     }
 
     private fun unregisterReceiver() {

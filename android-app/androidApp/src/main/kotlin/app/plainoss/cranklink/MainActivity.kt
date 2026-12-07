@@ -438,7 +438,7 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (state.staged.isEmpty()) "Saved settings remain on the bike." else "${state.staged.size} pending ${if (state.staged.size == 1) "change will" else "changes will"} be discarded.")
-                if (state.identity?.masterRouting == true) Text("Afterwards, turn the bike off and on again to return to riding mode.")
+                if (state.identity?.let { !it.isUsb && it.masterRouting } == true) Text("Afterwards, turn the bike off and on again to return to riding mode.")
             }
         },
         confirmButton = { TextButton(onClick = { disconnect = false; vm.controller.discard(); vm.disconnect(); screen = Home }) { Text("Disconnect") } },

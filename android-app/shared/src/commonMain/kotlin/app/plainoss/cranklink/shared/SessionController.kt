@@ -339,7 +339,7 @@ class SessionController(private val backend: AppBackend) {
     private suspend fun failUncertain(error: Throwable, status: String) {
         val oldBackups = state.value.backups
         mutableState.value = AppState(backups = oldBackups, error = error.message ?: "The operation failed.", status = status,
-            restartBike = state.value.identity?.masterRouting == true)
+            restartBike = state.value.identity?.let { !it.isUsb && it.masterRouting } == true)
         // Cancellation invalidates the live state, but must not skip releasing
         // the native master session. Keep the original error after cleanup.
         withContext(NonCancellable) {

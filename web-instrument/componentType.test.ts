@@ -13,6 +13,7 @@ describe("component types", () => {
     assert.equal(componentType("SC-EM800"), "Display");
     assert.equal(componentType("EW-WU111"), "Wireless unit");
     assert.equal(componentType("EW-EN100"), "Junction");
+    assert.equal(componentType("EW-RS910"), "Junction");
     assert.equal(componentType("SM-BMR1"), "Battery mount");
     assert.equal(componentType("XX-1"), null);
     assert.equal(componentType(null), null);

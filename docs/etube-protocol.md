@@ -78,6 +78,12 @@ identified the derailleur; it has not gained a gear-control implementation.
 The [component catalog and identity resolver](../src/unit_models.rs) contain
 the complete mapping and the queries used to refine it.
 
+Over Bluetooth normal/slave routing, the gateway itself (for example an
+EW-WU111 or SC-EM800) holds the PC slot and is left out of the connected-unit
+list, so a bike's wireless unit does not appear among its components. Di2
+junctions do appear: EW-RS910 reports stock identity `11 02`, the same
+display/junction unit number as SM-EW67-A-E.
+
 The slot answers where the component is **in this discovery**. Its model
 answers what kind of component it is. Its serial, where available, identifies
 the individual component. None of those can substitute for the others.

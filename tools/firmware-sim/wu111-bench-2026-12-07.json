@@ -1,0 +1,572 @@
+{
+ "format": "cranklink-wu111-bench-v1",
+ "captured": "2026-12-07",
+ "topology": "EW-WU111 (gateway firmware 4.6.0.0, wired slot 13) + SM-PCE02 supplying bus power; no drive unit",
+ "client": "cranklink native macOS BLE, --read-only",
+ "note": "Gateway-channel frames only. Authentication challenge bytes and the peripheral id are omitted.",
+ "cases": {
+  "detect-system": {
+   "args": [
+    "ble",
+    "detect-system"
+   ],
+   "exit": 0,
+   "error": null,
+   "frames": [
+    {
+     "t_ms": 0,
+     "dir": "tx",
+     "ch": "feature",
+     "bytes": "ff00"
+    },
+    {
+     "t_ms": 210,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 1275,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 1342,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2300000000ffff2809ff"
+    },
+    {
+     "t_ms": 1343,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d000000ffff2809ff"
+    },
+    {
+     "t_ms": 1343,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000d00"
+    },
+    {
+     "t_ms": 1419,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2d0120ff00ffff2809ff"
+    }
+   ]
+  },
+  "units-normal": {
+   "args": [
+    "--ble-master=normal",
+    "units"
+   ],
+   "exit": 1,
+   "error": "BLE response timeout or notification overflow; reconnect before another command",
+   "frames": [
+    {
+     "t_ms": 0,
+     "dir": "tx",
+     "ch": "feature",
+     "bytes": "ff00"
+    },
+    {
+     "t_ms": 211,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 1302,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 1412,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "230020ff00ffff2809ff"
+    },
+    {
+     "t_ms": 1413,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d20ff00ffff2809ff"
+    },
+    {
+     "t_ms": 1414,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 2489,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 2535,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "230020ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2537,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d20ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2538,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000c01"
+    },
+    {
+     "t_ms": 2610,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2c0020ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2610,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000d00"
+    },
+    {
+     "t_ms": 2686,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2d0120ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2686,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000600"
+    },
+    {
+     "t_ms": 2762,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "260020ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2763,
+     "dir": "tx",
+     "ch": "free",
+     "bytes": "00011c00"
+    },
+    {
+     "t_ms": 2838,
+     "dir": "rx",
+     "ch": "free_response",
+     "bytes": "00011e2009ffff9009df"
+    },
+    {
+     "t_ms": 2839,
+     "dir": "tx",
+     "ch": "free",
+     "bytes": "00011400"
+    }
+   ]
+  },
+  "units-master": {
+   "args": [
+    "--ble-master=master",
+    "units"
+   ],
+   "exit": 1,
+   "error": "BLE master setup through EW-WU111, gateway firmware 4.6.0.0: BLE master PnP found no remote components",
+   "frames": [
+    {
+     "t_ms": 0,
+     "dir": "tx",
+     "ch": "feature",
+     "bytes": "ff00"
+    },
+    {
+     "t_ms": 219,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 1272,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 1327,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "230020ff00ffff2809ff"
+    },
+    {
+     "t_ms": 1329,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d20ff00ffff2809ff"
+    },
+    {
+     "t_ms": 1330,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0005"
+    },
+    {
+     "t_ms": 1406,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2546000000ffff2809ff"
+    },
+    {
+     "t_ms": 1408,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0013011c00"
+    },
+    {
+     "t_ms": 1479,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "33011e1008ffff2809ff"
+    },
+    {
+     "t_ms": 1480,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000320"
+    },
+    {
+     "t_ms": 1600,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "23001e1008ffff2809ff"
+    },
+    {
+     "t_ms": 2605,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 2686,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "24a01e1008ffff2809ff"
+    },
+    {
+     "t_ms": 2687,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "001d00"
+    },
+    {
+     "t_ms": 2755,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "3d00001008ffff2809ff"
+    },
+    {
+     "t_ms": 7761,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "001b"
+    },
+    {
+     "t_ms": 7820,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "3b00000000ffff2809ff"
+    },
+    {
+     "t_ms": 7830,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 8891,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 8942,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2300000000ffff2809ff"
+    },
+    {
+     "t_ms": 8942,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d000000ffff2809ff"
+    }
+   ]
+  },
+  "units-master-repeat": {
+   "args": [
+    "--ble-master=master",
+    "units"
+   ],
+   "exit": 1,
+   "error": "BLE master setup through EW-WU111, gateway firmware 4.6.0.0: BLE master PnP found no remote components",
+   "frames": [
+    {
+     "t_ms": 0,
+     "dir": "tx",
+     "ch": "feature",
+     "bytes": "ff00"
+    },
+    {
+     "t_ms": 241,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 1302,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 1381,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2300000000ffff2809ff"
+    },
+    {
+     "t_ms": 1382,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d000000ffff2809ff"
+    },
+    {
+     "t_ms": 1383,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0005"
+    },
+    {
+     "t_ms": 1459,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2546000000ffff2809ff"
+    },
+    {
+     "t_ms": 1459,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0013011c00"
+    },
+    {
+     "t_ms": 1531,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "33011e1008ffff2809ff"
+    },
+    {
+     "t_ms": 1531,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000320"
+    },
+    {
+     "t_ms": 1609,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "23001e1008ffff2809ff"
+    },
+    {
+     "t_ms": 2615,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 2696,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "24a01e1008ffff2809ff"
+    },
+    {
+     "t_ms": 2698,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "001d00"
+    },
+    {
+     "t_ms": 2774,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "3d00001008ffff2809ff"
+    },
+    {
+     "t_ms": 7779,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "001b"
+    },
+    {
+     "t_ms": 7832,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "3b00000000ffff2809ff"
+    },
+    {
+     "t_ms": 7832,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 8905,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 8955,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2300000000ffff2809ff"
+    },
+    {
+     "t_ms": 8956,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d000000ffff2809ff"
+    }
+   ]
+  },
+  "wu-settings-normal": {
+   "args": [
+    "--ble-master=normal",
+    "-c",
+    "EW-WU111",
+    "settings",
+    "read"
+   ],
+   "exit": 1,
+   "error": "BLE response timeout or notification overflow; reconnect before another command",
+   "frames": [
+    {
+     "t_ms": 0,
+     "dir": "tx",
+     "ch": "feature",
+     "bytes": "ff00"
+    },
+    {
+     "t_ms": 274,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 1354,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 1403,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2300000000ffff2809ff"
+    },
+    {
+     "t_ms": 1423,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d000000ffff2809ff"
+    },
+    {
+     "t_ms": 1423,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000300"
+    },
+    {
+     "t_ms": 2477,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "0004"
+    },
+    {
+     "t_ms": 2528,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2300000000ffff2809ff"
+    },
+    {
+     "t_ms": 2529,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "248d000000ffff2809ff"
+    },
+    {
+     "t_ms": 2529,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000c01"
+    },
+    {
+     "t_ms": 2604,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2c00000000ffff2809ff"
+    },
+    {
+     "t_ms": 2604,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000d00"
+    },
+    {
+     "t_ms": 2679,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "2d0120ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2679,
+     "dir": "tx",
+     "ch": "pce",
+     "bytes": "000600"
+    },
+    {
+     "t_ms": 2755,
+     "dir": "rx",
+     "ch": "pce_response",
+     "bytes": "260020ff00ffff2809ff"
+    },
+    {
+     "t_ms": 2755,
+     "dir": "tx",
+     "ch": "free",
+     "bytes": "00011c00"
+    },
+    {
+     "t_ms": 2830,
+     "dir": "rx",
+     "ch": "free_response",
+     "bytes": "00011e2009ffff9009df"
+    },
+    {
+     "t_ms": 2831,
+     "dir": "tx",
+     "ch": "free",
+     "bytes": "00011400"
+    }
+   ]
+  }
+ }
+}
