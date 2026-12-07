@@ -93,6 +93,45 @@ fn application_boot_entry_retains_slot_and_repeats_key5_after_handoff() {
 }
 
 #[test]
+fn application_boot_entry_tolerates_unsupported_01c0_for_master_motors() {
+    let mut script = vec![(
+        frame(0x48, &[0, 1, 0xc0, 0]),
+        frame(0x48, &[0, 1, 0xc3, 0x3b, 0, 0, 0]),
+    )];
+    script.extend(update_protocol());
+    script.push(target(0));
+    for i in 1..=4 {
+        script.push((key(i), key_ack(i)));
+    }
+    script.push((key(5), idle()));
+    script.extend(update_protocol());
+    script.push(target(0));
+    script.push((key(5), key_ack(5)));
+    script.extend(identity([1, 2, 3, 4, 5, 6]));
+    let (mut session, steps) = scripted_motor(0, script);
+    let boot = session.boot_start_at(true, None).unwrap();
+    assert_eq!(boot.slot, 0);
+    assert!(session.normal_slot.is_none() && !session.normal_is_motor);
+    assert!(steps.borrow().is_empty());
+}
+
+#[test]
+fn application_boot_entry_rejects_non_3b_01c0_nack() {
+    let script = vec![(
+        frame(0x48, &[13, 1, 0xc0, 13]),
+        frame(0x48, &[0, 1, 0xc3, 0x3a, 0, 0, 0]),
+    )];
+    let (mut session, steps) = scripted_motor(13, script);
+    let err = session.boot_start_at(true, None).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("retain discovered slot across bootloader entry"),
+        "{err:#}"
+    );
+    assert!(steps.borrow().is_empty());
+}
+
+#[test]
 fn recovery_boot_entry_uses_slot_31_and_sends_each_key_once() {
     let mut script = update_protocol();
     script.push(target(31));

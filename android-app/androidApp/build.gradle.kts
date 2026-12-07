@@ -80,7 +80,7 @@ dependencies {
 
 val buildNative by tasks.registering(Exec::class) {
     group = "build"
-    description = "Build the BLE settings core for arm64 and the Android emulator"
+    description = "Build the BLE and USB settings core for arm64 and the Android emulator"
     workingDir(rootProject.projectDir)
     commandLine("bash", "scripts/build-native.sh", "--release")
     inputs.files(fileTree(rootProject.file("native/src")), fileTree(rootProject.file("../src")))

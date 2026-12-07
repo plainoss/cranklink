@@ -27,12 +27,17 @@ class SessionController(private val backend: AppBackend) {
 
     private data class AutoRegion(val before: String?, val staged: String?)
 
-    suspend fun connect(master: Boolean = true) = operation.withLock {
+    suspend fun connect(master: Boolean = true, transport: String = "ble") = operation.withLock {
         if (state.value.phase != AppPhase.Disconnected) return@withLock
+        val isUsb = transport == "usb"
         mutableState.value = state.value.copy(phase = AppPhase.Connecting, error = null, restartBike = false,
-            status = "Connecting to your bike and reading its settings…")
+            status = if (isUsb) "Initializing SM-PCE02 USB adapter and reading bike settings…" else "Connecting to your bike and reading its settings…")
         try {
-            val result = execute(buildJsonObject { put("op", "connect"); put("master", master) })
+            val result = execute(buildJsonObject {
+                put("op", "connect")
+                put("master", if (isUsb) false else master)
+                if (isUsb) put("transport", "usb")
+            })
             applySnapshot(result, expected = null, status = "Connected. Review changes before saving them to the bike.")
         } catch (error: Throwable) {
             failUncertain(error, "Connection failed. If the bike does not return to riding mode, turn it off and on again before reconnecting.")
@@ -60,12 +65,13 @@ class SessionController(private val backend: AppBackend) {
             val reason = TuningRules.parseFirmwareVersion(identity.dcasVersion)
                 ?.let { "on DU-E8000 firmware 4.9.0 or newer (${identity.dcasVersion} detected)" }
                 ?: "without a verified DU-E8000 firmware version below 4.9.0"
-            return "$label can't be changed over Bluetooth $reason. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line."
+            return "$label can't be changed over Bluetooth $reason. Connect a wired SM-PCE02 USB adapter via USB-C OTG to change it here."
         }
-        return "$label can't be changed over this Bluetooth connection on this bike. Change it with a wired SM-PCE02 adapter in the cranklink web app or command line."
+        return "$label can't be changed over this Bluetooth connection on this bike. Connect a wired SM-PCE02 USB adapter via USB-C OTG to change it here."
     }
 
-    private fun requiresMasterRouting(identity: MotorIdentity, settingName: String): Boolean {
+    internal fun requiresMasterRouting(identity: MotorIdentity, settingName: String): Boolean {
+        if (identity.isUsb) return false
         val isE8000 = identity.modelSlug in setOf("e8000", "e8000-pre41")
         val e8000AllowsReg = isE8000 && e8000AllowsNormalBleRegulationWrites(identity.dcasVersion)
         return settingName in setOf("lamp", "lighting-time") ||
@@ -143,8 +149,8 @@ class SessionController(private val backend: AppBackend) {
             if (compatible == null) {
                 val range = TuningRules.speedRange(model, selected)
                 throw IllegalArgumentException(if (!region.writable && range != null)
-                    "${region.label} can't be changed over this connection, so assist speed must stay within " +
-                        "${formatNumber(range.start)}–${formatNumber(range.endInclusive)} km/h."
+                    "${region.label} can't be changed over Bluetooth, so assist speed must stay within " +
+                        "${formatNumber(range.start)}–${formatNumber(range.endInclusive)} km/h. Connect a wired SM-PCE02 USB adapter via USB-C OTG to change region."
                     else TuningRules.maxRegionSpeed(model, region.choices)?.let {
                         "No market region on this motor allows $speedText. The highest is ${formatNumber(it)} km/h."
                     } ?: "No market region on this motor allows $speedText.")
@@ -296,11 +302,13 @@ class SessionController(private val backend: AppBackend) {
         operation.withLock {
             // A failed operation already released the native session; keep its error visible.
             if (state.value.phase == AppPhase.Disconnected) return@withLock
-            // A STEPS bike can stay on its Shimano logo after master routing
-            // ends; a power cycle returns it to riding mode.
-            val restartBike = state.value.identity?.masterRouting == true
+            // A STEPS bike can stay on its Shimano logo after Bluetooth master
+            // routing ends; a power cycle returns it to riding mode.
+            val currentIdentity = state.value.identity
+            val restartBike = currentIdentity?.let { !it.isUsb && it.masterRouting } == true
             mutableState.value = state.value.copy(phase = AppPhase.Disconnecting, error = null,
-                status = "Disconnecting from the motor and Bluetooth…")
+                status = if (currentIdentity?.isUsb == true) "Disconnecting from the motor and USB adapter…"
+                    else "Disconnecting from the motor and Bluetooth…")
             try {
                 val result = execute("disconnect")
                 mutableState.value = AppState(backups = parseBackups(result) ?: state.value.backups,
@@ -331,7 +339,7 @@ class SessionController(private val backend: AppBackend) {
     private suspend fun failUncertain(error: Throwable, status: String) {
         val oldBackups = state.value.backups
         mutableState.value = AppState(backups = oldBackups, error = error.message ?: "The operation failed.", status = status,
-            restartBike = state.value.identity?.masterRouting == true)
+            restartBike = state.value.identity?.let { !it.isUsb && it.masterRouting } == true)
         // Cancellation invalidates the live state, but must not skip releasing
         // the native master session. Keep the original error after cleanup.
         withContext(NonCancellable) {
@@ -410,6 +418,26 @@ class SessionController(private val backend: AppBackend) {
     }
 
     private fun changeCount(count: Int): String = "$count ${if (count == 1) "change" else "changes"}"
+}
+
+/**
+ * If [settingName] is locked only because of the current Bluetooth route (normal BLE routing or
+ * DU-E8000/DU-E8080 firmware >= 4.9.0), returns a rider-facing explanation with USB guidance;
+ * otherwise returns `null` (including on wired SM-PCE02 USB connections).
+ */
+fun AppState.bluetoothLockReason(settingName: String): String? {
+    val id = identity ?: return null
+    if (id.isUsb || id.masterRouting) return null
+    val isE8000 = id.modelSlug in setOf("e8000", "e8000-pre41")
+    val e8000AllowsReg = isE8000 && TuningRules.e8000AllowsNormalBleRegulationWrites(id.dcasVersion)
+    val locked = settingName in setOf("lamp", "lighting-time") ||
+        (!e8000AllowsReg && settingName in setOf("destination", "tire-circumference"))
+    if (!locked) return null
+    return if (isE8000 && settingName in setOf("destination", "tire-circumference")) {
+        "Locked over Bluetooth on DU-E8000 firmware 4.9.0+. Plug in an SM-PCE02 via USB-C OTG to change."
+    } else {
+        "Locked over normal Bluetooth routing. Plug in an SM-PCE02 via USB-C OTG to change."
+    }
 }
 
 /**

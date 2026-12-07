@@ -5,11 +5,22 @@ package app.plainoss.cranklink.shared
  * web-instrument/src/domain/errors.ts. Unrecognised errors keep their cause, minus
  * journal paths and repeated context.
  */
-fun userFacingError(error: String): String {
+fun userFacingError(error: String, isUsb: Boolean = false): String {
     val text = error.trim()
     return when {
-        CLEANUP_UNCONFIRMED.containsMatchIn(text) ->
+        CLEANUP_UNCONFIRMED.containsMatchIn(text) -> if (isUsb) {
+            "The SM-PCE02 USB connection closed before the bike confirmed it was released. Check the USB cable and bike power, then reconnect to read its current settings."
+        } else {
             "The Bluetooth link closed before the bike confirmed it was released. Turn on the bike’s connection mode, then reconnect to read its current settings."
+        }
+        USB_UNPLUGGED.containsMatchIn(text) ->
+            "The SM-PCE02 USB adapter was disconnected. Plug it back in via USB-C OTG and reconnect to read your bike again."
+        USB_WRITE_UNCERTAIN.containsMatchIn(text) ->
+            "Writing to the SM-PCE02 USB adapter failed before completion. Reconnect and read the bike before retrying."
+        USB_CHARGING_TIMEOUT.containsMatchIn(text) ->
+            "The SM-PCE02 adapter did not finish charging within 90 seconds. Check your USB-C power connection and E-TUBE cable, then try again."
+        USB_TIMEOUT.containsMatchIn(text) ->
+            "The bike stopped responding over the SM-PCE02 USB connection. Check the E-TUBE cable and reconnect."
         PASSKEY_REJECTED.containsMatchIn(text) ->
             "The bike did not accept the passkey. Reconnect and enter its six-digit E-TUBE passkey again."
         IDENTITY_UNSUPPORTED.containsMatchIn(text) ->
@@ -21,7 +32,7 @@ fun userFacingError(error: String): String {
         AUTH_REJECTED.containsMatchIn(text) ->
             "The motor rejected authorization for this change. Nothing was retried."
         BLE_ROUTE_WRITE_REJECTED.containsMatchIn(text) ->
-            "The motor rejected this write over the current Bluetooth route. Change this setting with a wired SM-PCE02 USB adapter in the cranklink web app or command line."
+            "The motor rejected this write over the current Bluetooth route. Disconnect and plug in a wired SM-PCE02 USB adapter via USB-C OTG to change this setting in cranklink."
         TIMEOUT.containsMatchIn(text) ->
             "The bike stopped responding over Bluetooth. Reconnect to read its current settings."
         LINK_CLOSED.containsMatchIn(text) ->
@@ -57,6 +68,10 @@ private fun rawError(error: String): String {
 }
 
 private val CLEANUP_UNCONFIRMED = Regex("PC-link stop.*not.*confirmed|stop could not be confirmed|cleanup.*(?:failed|not.*confirmed)", RegexOption.IGNORE_CASE)
+private val USB_UNPLUGGED = Regex("SM-PCE02 USB adapter (?:is closed|was disconnected|disconnected)|SM-PCE02 was unplugged|USB permission (?:denied|required)|no SM-PCE02 USB adapter", RegexOption.IGNORE_CASE)
+private val USB_WRITE_UNCERTAIN = Regex("USB write outcome uncertain|incomplete Android USB write|USB bulk write failed", RegexOption.IGNORE_CASE)
+private val USB_CHARGING_TIMEOUT = Regex("did not finish charging within 90 seconds", RegexOption.IGNORE_CASE)
+private val USB_TIMEOUT = Regex("device response timeout|USB read timed out|USB write timed out", RegexOption.IGNORE_CASE)
 private val PASSKEY_REJECTED = Regex("BLE authentication failed|BLE passkey must|passkey.*(?:invalid|incorrect)", RegexOption.IGNORE_CASE)
 private val IDENTITY_UNSUPPORTED = Regex("unsupported for this motor identity", RegexOption.IGNORE_CASE)
 private val FIRMWARE_UNSUPPORTED = Regex("protected writes require an unambiguous", RegexOption.IGNORE_CASE)

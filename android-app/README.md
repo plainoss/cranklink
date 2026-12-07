@@ -1,8 +1,8 @@
 # Cranklink Android app
 
-An Android tuning app for Shimano STEPS e-bikes, with the staged edit and backup workflow used by the [web app](../web-instrument/README.md). It connects through the bike's E-TUBE Bluetooth LE gateway. It supports drive units only; Di2 component configuration, USB/serial transport, firmware files, bootloader access, and firmware flashing are excluded.
+An Android tuning app for Shimano STEPS e-bikes, with the staged edit and backup workflow used by the [web app](../web-instrument/README.md). It connects either over the bike's E-TUBE Bluetooth LE gateway or directly over a wired **SM-PCE02** USB adapter via USB-C OTG for reading and changing settings (including market region, wheel circumference, and lighting on `DU-E8000 4.9.0+`). It supports drive unit settings only; Di2 component configuration, firmware files, bootloader access, and firmware flashing are excluded.
 
-The app requires Android 8.0 (API 26) or later and Bluetooth LE. The APK includes `arm64-v8a` for phones and `x86_64` for emulators. It has been tested on a physical phone with a bike; each release is installed from Google Play internal testing before it goes to production. Releases are published to Google Play as `app.plainoss.cranklink`.
+The app requires Android 8.0 (API 26) or later, Bluetooth LE, and optional Android USB Host (OTG) support for SM-PCE02. The APK includes `arm64-v8a` for phones and `x86_64` for emulators. It has been tested on a physical phone with a bike; each release is installed from Google Play internal testing before it goes to production. Releases are published to Google Play as `app.plainoss.cranklink`.
 
 ## Build
 
@@ -48,11 +48,11 @@ Signed release bundles are built by `tools/android-release/build.sh` and publish
 
 On first launch, acknowledge the short warning that changing bike settings may void your warranty or damage components. The app remembers acknowledgment until its data is cleared.
 
-1. Close other apps connected to the bike and activate its Bluetooth connection window. See the [gateway connection instructions](../docs/bluetooth.md#connection-mode).
-2. Grant the app's requested Bluetooth permissions, scan, choose the bike, and enter its six-digit E-TUBE passkey. Older Android versions also require location permission for BLE scanning.
+1. **Bluetooth LE**: Close other apps connected to the bike and activate its Bluetooth connection window. See the [gateway connection instructions](../docs/bluetooth.md#connection-mode). Grant Bluetooth permissions (and location on older Android versions), scan, choose the bike, and enter its six-digit E-TUBE passkey.
+2. **USB (SM-PCE02 via USB-C OTG)**: Plug an SM-PCE02 into the phone via USB-C OTG and connect it to the bike's E-TUBE bus, tap **Connect via USB (SM-PCE02)**, and grant Android USB permission. USB connections initialize the SM-PCE02 directly as bus master and unlock settings that Bluetooth blocks on some bikes/firmwares (such as `DU-E8000 4.9.0+` market region/wheel circumference and normal-BLE lighting controls). When connected over Bluetooth with locked settings, the app displays inline hints pointing to SM-PCE02 USB.
 3. Connect and let the app authenticate, identify the drive unit, and read its supported settings. Model, serial, and firmware versions appear with the tuning controls.
 4. Change values locally, review the pending edits, and save. Discarding changes sends no setting writes.
-5. Use backups to export or import a setting backup and restore it to the matching drive unit. Disconnect when finished so the app can release the motor's PC-link session. Master-routing sessions do not hand control back on their own, so after disconnecting (or after a failed operation) the app asks you to turn the bike off and on again to return to riding mode.
+5. Use backups to export or import a setting backup and restore it to the matching drive unit. Disconnect when finished so the app can release the motor's PC-link session. Bluetooth master-routing sessions do not hand control back on their own, so after disconnecting (or after a failed BLE master operation) the app asks you to turn the bike off and on again to return to riding mode.
 
 System Back asks before disconnecting a connected bike and discarding pending edits; that prompt can also save the edits first and disconnect once they are verified. During a save or restore it keeps the app open until the operation finishes. Cancelling a connection or read waits for the current bounded operation before disconnecting. Cleanup releases the motor and gateway session before closing Bluetooth; cancelled operations also complete this cleanup before returning.
 
@@ -77,8 +77,8 @@ The passkey stays in the active connection's memory and is not included in setti
 ## Implementation and tests
 
 - `shared/` is a Kotlin Multiplatform module targeting Android and JVM. It holds the identity and schema gates, value validation, staged edits, serial-bound save/restore requests, and the coroutine session state machine. Its common tests run on JVM without a bike.
-- `androidApp/` provides Jetpack Compose controls, Android BLE scanning, serialized GATT callbacks, permissions, and backup import/export. All JNI calls run on one worker because native sessions retain thread-local connection state.
-- `native/` builds `libcranklink_android.so`. The small JNI boundary adapts Android GATT operations into the existing Rust BLE engine and limits requests to STEPS settings operations. It exposes no raw command or firmware operation.
+- `androidApp/` provides Jetpack Compose controls, Android BLE scanning and serialized GATT callbacks, Android USB Host (`AndroidUsb`) transport for SM-PCE02, permissions, and backup import/export. All JNI calls run on one worker because native sessions retain thread-local connection state.
+- `native/` builds `libcranklink_android.so`. The small JNI boundary adapts Android GATT (BLE) and Android USB Host (`SM-PCE02`) into the existing Rust BLE and USB settings engines and limits requests to STEPS settings operations. It exposes no raw command or firmware operation.
 
 Run the focused tests from `android-app/`:
 
@@ -105,6 +105,6 @@ These exercise the Compose demo staging/review/save flow without Bluetooth permi
 
 ### E8000 and Gateway Routing Boundaries
 
-On DU-E8000/DU-E8080 bikes with SC-E8000 displays, Cranklink automatically selects normal Bluetooth routing to avoid legacy bus master arbitration issues. On firmware below D4.9.0, region (`destination`) and wheel circumference (`tire-circumference`) writes, restores and batches run through this route with verified readback and backups. On D4.9.0 and newer, the motor rejects those two writes from the display's bus slot with status `0x003A`, so the app blocks them over Bluetooth (also when the firmware version can't be read) and points to a wired SM-PCE02 USB connection with the web app or command line; assist tuning stays wireless. Settings requiring bus master routing (such as lamp output or lighting reserve) or bikes requiring master separation (such as DU-EP800 on SC-E7000/EW-EN100 displays) likewise provide guidance to connect using a USB PCE cable.
+On DU-E8000/DU-E8080 bikes with SC-E8000 displays, Cranklink automatically selects normal Bluetooth routing to avoid legacy bus master arbitration issues. On firmware below D4.9.0, region (`destination`) and wheel circumference (`tire-circumference`) writes, restores and batches run through this route with verified readback and backups. On D4.9.0 and newer, the motor rejects those two writes from the display's bus slot with status `0x003A`, so the app blocks them over Bluetooth (also when the firmware version can't be read) and prompts to connect a wired SM-PCE02 USB adapter via USB-C OTG; assist tuning stays wireless. Settings requiring bus master routing (such as lamp output or lighting reserve) or bikes requiring master separation (such as DU-EP800 on SC-E7000/EW-EN100 displays) likewise display inline hints to connect using an SM-PCE02 USB adapter.
 
 E8000 and E7000 Boost/Trail records set to a non-preset assist ratio (0–300%, for example by another tuning tool) read as `custom (N%)` rather than unavailable. Choosing a preset keeps the record's torque and power bytes, a backup restore writes the original custom ratio back, and an assist mode preset never stages an unavailable level.

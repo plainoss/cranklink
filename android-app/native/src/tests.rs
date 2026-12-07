@@ -22,6 +22,7 @@ fn dispatch_cannot_represent_firmware_usb_di2_or_raw_commands() {
         r#"{"op":"command","group":22,"command":216}"#,
         r#"{"op":"connect","component":"RD-R8150"}"#,
         r#"{"op":"connect","port":"usb"}"#,
+        r#"{"op":"connect","transport":"serial"}"#,
         r#"{"op":"read","serial":"010203040506","slot":4}"#,
         r#"{"op":"commit","serial":"010203040506","changes":{"lamp":1}}"#,
         r#"{"op":"disconnect","slot":4}"#,
@@ -33,6 +34,8 @@ fn dispatch_cannot_represent_firmware_usb_di2_or_raw_commands() {
         r#"{"op":"connect"}"#,
         r#"{"op":"connect","master":true}"#,
         r#"{"op":"connect","master":false}"#,
+        r#"{"op":"connect","transport":"ble"}"#,
+        r#"{"op":"connect","transport":"usb","master":false}"#,
         r#"{"op":"read","serial":"010203040506"}"#,
         r#"{"op":"commit","serial":"010203040506","changes":{"lamp":"1"}}"#,
         r#"{"op":"restore","serial":"010203040506","file":"test.backup.json"}"#,
@@ -43,8 +46,21 @@ fn dispatch_cannot_represent_firmware_usb_di2_or_raw_commands() {
     }
     assert!(matches!(
         parse_request(r#"{"op":"connect"}"#).unwrap(),
-        Request::Connect { master: true, .. }
+        Request::Connect {
+            master: true,
+            transport: TransportKind::Ble,
+            ..
+        }
     ));
+    assert!(matches!(
+        parse_request(r#"{"op":"connect","transport":"usb"}"#).unwrap(),
+        Request::Connect {
+            transport: TransportKind::Usb,
+            ..
+        }
+    ));
+    assert_eq!(motor().json(false, "usb")["transport"], "usb");
+    assert_eq!(motor().json(true, "ble")["transport"], "ble");
     assert!(parse_request(&" ".repeat(MAX_REQUEST_BYTES + 1)).is_err());
 }
 
@@ -595,4 +611,17 @@ fn master_routing_refusal_names_the_setting_and_a_wired_alternative() {
         "{message}"
     );
     assert!(message.contains("SM-PCE02"), "{message}");
+}
+
+#[test]
+fn native_build_rejects_all_firmware_requests() {
+    for request in [
+        r#"{"op":"firmware_dumps"}"#,
+        r#"{"op":"firmware_inspect","file":"a.bin","source":"dump"}"#,
+        r#"{"op":"firmware_read_flash","serial":"010203040506"}"#,
+        r#"{"op":"firmware_patch_flash","serial":"010203040506","dump_file":"a.bin","action":"speed_limit","speed_limit_raw":6000}"#,
+        r#"{"op":"firmware_flash_file","serial":"010203040506","dcas_file":"a.dat"}"#,
+    ] {
+        assert!(parse_request(request).is_err(), "native accepted {request}");
+    }
 }

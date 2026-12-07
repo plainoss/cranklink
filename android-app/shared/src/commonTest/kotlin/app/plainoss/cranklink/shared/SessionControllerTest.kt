@@ -456,7 +456,7 @@ class SessionControllerTest {
         controller.connect(master = false)
         controller.stage("speed-limit", "32")
         assertTrue(controller.state.value.staged.isEmpty())
-        assertEquals("Market region can't be changed over this connection, so assist speed must stay within 15–25 km/h.",
+        assertEquals("Market region can't be changed over Bluetooth, so assist speed must stay within 15–25 km/h. Connect a wired SM-PCE02 USB adapter via USB-C OTG to change region.",
             controller.state.value.error)
         assertEquals(25.0, controller.state.value.reachableSpeedMax())
         controller.stage("speed-limit", "20")
@@ -1049,6 +1049,58 @@ class SessionControllerTest {
         assertEquals("1375", controller.state.value.values[light.name])
         assertEquals("-15", controller.state.value.values[calibration.name])
         assertTrue(controller.state.value.staged.isEmpty())
+    }
+
+    @Test
+    fun usbConnectionUnlocksE8000RegionWheelAndLightingWithoutRestartPrompt() = runTest {
+        val specs = listOf(
+            schema("destination", 0, 1, choices = listOf(0, 1)),
+            schema("tire-circumference", 1300, 3000),
+            schema("lamp", 0, 1, choices = listOf(0, 1)),
+        )
+        val values = mapOf(
+            "destination" to "1",
+            "tire-circumference" to "1799",
+            "lamp" to "0",
+        )
+        val e8000Snapshot = fixture()
+            .withIdentity("master_routing", JsonPrimitive(false))
+            .withIdentity("model_series", JsonPrimitive(0x12))
+            .withIdentity("model_name", JsonPrimitive("DU-E8000"))
+            .withIdentity("settings_model", JsonPrimitive("e8000"))
+            .withIdentity("dcas_version", JsonPrimitive("4.10.0.0"))
+            .withSnapshotValues(values.mapValues { buildJsonObject { put("value", it.value) } })
+            .let { JsonObject(it + ("schema" to JsonArray(specs))) }
+
+        // Normal BLE reports lock reasons for region, wheel, lamp.
+        val bleController = SessionController(FakeBackend(e8000Snapshot))
+        bleController.connect(master = false)
+        assertNotNull(bleController.state.value.bluetoothLockReason("destination"))
+        assertNotNull(bleController.state.value.bluetoothLockReason("tire-circumference"))
+        assertNotNull(bleController.state.value.bluetoothLockReason("lamp"))
+
+        // Wired SM-PCE02 USB unlocks every setting and never requests a bike restart on disconnect.
+        val usbBackend = FakeBackend(e8000Snapshot.withIdentity("transport", JsonPrimitive("usb")))
+        val usbController = SessionController(usbBackend)
+        usbController.connect(master = false, transport = "usb")
+        val connectReq = usbBackend.requests.first()
+        assertEquals("usb", connectReq.string("transport"))
+        assertEquals("false", connectReq.string("master"))
+        assertTrue(usbController.state.value.identity!!.isUsb)
+        assertEquals(null, usbController.state.value.bluetoothLockReason("destination"))
+        assertEquals(null, usbController.state.value.bluetoothLockReason("tire-circumference"))
+        assertEquals(null, usbController.state.value.bluetoothLockReason("lamp"))
+        usbController.stage("destination", "0")
+        usbController.stage("tire-circumference", "2200")
+        usbController.stage("lamp", "1")
+        assertEquals(3, usbController.state.value.staged.size)
+        usbController.commit()
+        assertTrue(usbController.state.value.staged.isEmpty())
+        assertEquals("0", usbController.state.value.values["destination"])
+        assertEquals("2200", usbController.state.value.values["tire-circumference"])
+        assertEquals("1", usbController.state.value.values["lamp"])
+        usbController.disconnect()
+        assertFalse(usbController.state.value.restartBike)
     }
 }
 

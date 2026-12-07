@@ -295,7 +295,9 @@ impl Session {
     }
     pub fn open(port: &str, trace: Option<&Path>) -> Result<Self> {
         ensure!(!crate::ble::is_port(port), "Bluetooth requires the settings-only BLE session; firmware/boot operations are disabled");
-        let port = platform::open_port(port)?;
+        Self::from_port(platform::open_port(port)?, trace)
+    }
+    pub fn from_port(port: Box<dyn Port>, trace: Option<&Path>) -> Result<Self> {
         let trace = trace
             .map(|p| OpenOptions::new().create(true).append(true).open(p))
             .transpose()?;
@@ -733,6 +735,14 @@ impl Session {
     }
     pub fn normal_start(&mut self, slot: Option<u8>) -> Result<Identity> {
         self.normal_start_inner(slot, true, None, false)
+    }
+    /// Re-enter a previously discovered motor slot after `normal_stop()`,
+    /// without repeating adapter power initialization or PnP discovery.
+    pub fn resume_motor(&mut self, slot: u8) -> Result<Identity> {
+        self.require_no_pc_link()?;
+        self.require_complete_initialization()?;
+        self.unit_auth_attempted = false;
+        self.normal_start_selected(slot, true, None, false)
     }
     /// Start PC linking at a motor selected from the current discovery map.
     /// The caller must not run PnP between selecting its identity and this call:
@@ -1252,8 +1262,17 @@ impl Session {
         };
         ensure!(initial_slot < 32, "recovery slot must be0..31");
         if from_application {
-            self.command(initial_slot, 1, 0xc0, &[initial_slot], 0xc2)
-                .context("retain discovered slot across bootloader entry")?;
+            let reply_slot = self.reply_slot();
+            match self.command(initial_slot, 1, 0xc0, &[initial_slot], 0xc2) {
+                Ok(_) => {}
+                Err(error)
+                    if error
+                        .to_string()
+                        .contains(&format!("{reply_slot:02x}01c33b")) => {}
+                Err(error) => {
+                    return Err(error).context("retain discovered slot across bootloader entry")
+                }
+            }
         }
         self.set_protocol(0x40)?;
         self.target(initial_slot)?;
@@ -2723,6 +2742,33 @@ pub(crate) mod tests {
             .to_string();
         assert!(err.contains("status 0x003A"), "{err}");
         assert!(steps.borrow().is_empty());
+    }
+    #[test]
+    fn from_port_and_resume_motor_reset_auth_across_pc_link_cycles() {
+        let bus = std::rc::Rc::new(std::cell::RefCell::new(ModeledBus::default()));
+        let mut session = Session::from_port(
+            Box::new(ModelPort {
+                bus: bus.clone(),
+                decoder: Decoder::default(),
+                pending: VecDeque::new(),
+            }),
+            None,
+        )
+        .unwrap();
+        session.initialize().unwrap();
+        let identity = session.normal_start(None).unwrap();
+        assert_eq!(identity.slot, ModeledBus::MOTOR);
+        session.unit_auth_attempted = true;
+        // A second authentication attempt within the same PC link is refused.
+        assert!(session.authenticate_unit_settings("010203040506").is_err());
+        // Resuming while PC-link is still active is refused.
+        assert!(session.resume_motor(identity.slot).is_err());
+        session.normal_stop().unwrap();
+        let resumed = session.resume_motor(identity.slot).unwrap();
+        assert_eq!(resumed.slot, ModeledBus::MOTOR);
+        assert!(!session.unit_auth_attempted);
+        assert_eq!(bus.borrow().resets, 1);
+        session.normal_stop().unwrap();
     }
 }
 

@@ -66,8 +66,15 @@ def identify_profile(image):
 
 
 class LegacyMotor(MN101Machine):
-    def __init__(self, image, display_slot=0x10, owner_slot=0x10, pclink_level=1, auth_state=2):
-        self.profile_name, self.profile = identify_profile(image)
+    def __init__(self, image, display_slot=0x10, owner_slot=0x10, pclink_level=1, auth_state=2, profile=None):
+        if profile is None:
+            self.profile_name, self.profile = identify_profile(image)
+        elif isinstance(profile, tuple):
+            self.profile_name, self.profile = profile
+        else:
+            self.profile_name, self.profile = profile.get('name', 'custom'), profile
+        if len(image) != self.profile['size']:
+            raise RuntimeError('DU-E8000 probe image length mismatch for selected profile')
         super().__init__(image, ram_start=0, ram_end=0x2800, address_bits=20)
         self.output = []
         self.boundaries = []

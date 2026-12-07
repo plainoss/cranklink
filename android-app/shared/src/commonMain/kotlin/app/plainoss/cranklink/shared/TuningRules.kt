@@ -74,9 +74,12 @@ internal object TuningRules {
         val slot = raw.int("slot")
         require(slot in 0..31) { "The drive unit returned an invalid BLE slot." }
         val model = raw.stringOrNull("model_name") ?: slug.uppercase()
+        val transport = raw.stringOrNull("transport") ?: "ble"
+        require(transport in setOf("ble", "usb")) { "Unsupported motor connection transport." }
         return MotorIdentity(model, serial, slot, raw.stringOrNull("dcas_version") ?: "—",
             raw.stringOrNull("rx_version") ?: "—", slug, series,
-            (raw["master_routing"] as? JsonPrimitive)?.booleanOrNull == true)
+            (raw["master_routing"] as? JsonPrimitive)?.booleanOrNull == true,
+            transport)
     }
 
     fun parseSchema(raw: JsonArray, model: String, constraints: JsonObject? = null): List<TuningSetting> {
