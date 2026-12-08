@@ -19,7 +19,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 
 const BASE: usize = 0xfc0000;
 const SECTOR: usize = 2048;
@@ -169,49 +169,10 @@ pub fn flash_with_policy(
         "RX image exceeds its 24-bit application address range"
     );
     let boot = read_boot(session, slot)?;
-    if boot.transport == Transport::Smpce02 {
-        if let Err(e) = validate_fast_capabilities(&boot, allow_unverified_model) {
-            return Err(refuse_before_erase(session, slot, e));
-        }
-        return flash_fast(session, slot, image, boot, &mut progress);
+    if let Err(e) = validate_fast_capabilities(&boot, allow_unverified_model) {
+        return Err(refuse_before_erase(session, slot, e));
     }
-    // All capability and size checks above precede this destructive start.
-    legacy(session, 0x21, [0, 0x0e, 0], 0x31, 6)
-        .context("RX erase/start failed; outcome uncertain, do not rerun automatically")?;
-    let next_packet_id = if boot.retry_capable {
-        Some(transfer_retry(session, &image.data, &mut progress)?)
-    } else {
-        let window = if boot.version >= Version([2, 0, 2, 0]) {
-            1024
-        } else {
-            64
-        };
-        transfer_ordinary(session, &image.data, window, &mut progress)?;
-        None
-    };
-    // Both algorithms finish once. The retry branch additionally restores the
-    // adapter's command-length mode after the finish acknowledgement.
-    legacy(session, 0x27, [image.metadata.checksum, 0, 0], 0x31, 21)
-        .context("RX finish uncertain; reconcile before another erase")?;
-    if let Some(id) = next_packet_id {
-        adapter_command(session, &[id, 0x04, 2], 0x84, id, 3)?;
-    }
-    let reset_acknowledged =
-        reset(session).context("RX image finished but reset acknowledgement is uncertain")?;
-    Ok(Receipt {
-        bytes: image.data.len(),
-        checksum: image.metadata.checksum,
-        boot,
-        finish_acknowledged: true,
-        reset_acknowledged,
-    })
-}
-
-/// Explicitly reset RX after a capability-only probe when returning to the app.
-pub fn reset(session: &mut Session) -> Result<bool> {
-    legacy(session, 0x28, [0, 0, 0], 0x31, 6)?;
-    sleep(Duration::from_secs(1));
-    Ok(true)
+    flash_fast(session, slot, image, boot, &mut progress)
 }
 
 /// Return the fast boot bridge to the normal application. The modern
@@ -635,87 +596,11 @@ impl PacketCounter {
         id
     }
 }
-fn adapter_command(
-    session: &mut Session,
-    payload: &[u8],
-    reply: u8,
-    id: u8,
-    timeout: u64,
-) -> Result<()> {
-    let f = session.exchange(0x0b, payload, Duration::from_secs(timeout), |f| {
-        f.control & 0x0b == 0x0b
-            && f.payload.get(1) == Some(&reply)
-            && f.payload.get(2) == Some(&id)
-    })?;
-    ensure!(
-        f.payload.get(3) == Some(&0),
-        "RX adapter command rejected: {}",
-        hex::encode(f.payload)
-    );
-    Ok(())
-}
-fn completion(session: &mut Session, id: u8, timeout: u64) -> Result<()> {
-    session
-        .wait(Duration::from_secs(timeout), |f| {
-            f.control & 0x0b == 0x0b
-                && f.payload.get(1) == Some(&0xc0)
-                && f.payload.get(2) == Some(&id)
-        })
-        .with_context(|| format!("RX buffer {id} transfer completion uncertain"))?;
-    Ok(())
-}
-fn transfer_retry(
-    session: &mut Session,
-    data: &[u8],
-    progress: &mut impl FnMut(usize, usize),
-) -> Result<u8> {
-    let mut packets = PacketCounter::default();
-    for offset in (0..data.len()).step_by(SECTOR) {
-        address(session, offset)?;
-        let mode_id = packets.next();
-        adapter_command(session, &[mode_id, 0x04, 1], 0x84, mode_id, 3)?;
-        let sector = padded_window(data, offset, SECTOR);
-        let mut pending = VecDeque::new();
-        for (index, bytes) in sector.chunks_exact(64).enumerate() {
-            let buffer_id = packets.next();
-            let sequence = ((index % 16) * 16) as u8;
-            let mut p = vec![buffer_id, 0x11, sequence];
-            p.extend_from_slice(bytes);
-            adapter_command(session, &p, 0x91, buffer_id, 2)?;
-            let transfer_id = packets.next();
-            adapter_command(
-                session,
-                &[transfer_id, 0x03, buffer_id],
-                0x83,
-                transfer_id,
-                2,
-            )?;
-            pending.push_back(buffer_id);
-            // Keep the two-buffer pipeline. C0 may precede its 83 ACK;
-            // Session queues unmatched frames so neither ordering loses it.
-            if pending.len() >= 2 {
-                completion(
-                    session,
-                    pending.pop_front().unwrap(),
-                    if index < 2 { 25 } else { 3 },
-                )?;
-            }
-        }
-        while let Some(id) = pending.pop_front() {
-            completion(session, id, 3)?;
-        }
-        legacy(session, 0x25, [sum(&sector), 0, 0], 0x31, 3).with_context(|| {
-            format!("RX sector at {offset} unverified; automatic retries disabled")
-        })?;
-        legacy(session, 0x26, [0, 0, 0], 0x31, 2)?;
-        progress((offset + SECTOR).min(data.len()), data.len());
-    }
-    Ok(packets.next())
-}
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::collections::VecDeque;
     struct LegacyReplay {
         pending: VecDeque<Frame>,
         bytes: Vec<u8>,

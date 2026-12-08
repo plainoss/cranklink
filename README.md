@@ -173,9 +173,23 @@ cranklink --port usb -c ST-6870-L -s <SERIAL> settings set switch-a-function 2 -
 
 See [settings](docs/settings.md) for protected fields, backups, and batch plans, and [Bluetooth](docs/bluetooth.md) for wireless use, including how cranklink picks a Bluetooth route for each write.
 
-### Flash firmware over Bluetooth
+### Flash firmware over USB (SM-PCE02) or Bluetooth
 
-The web app's firmware view and `firmware flash ble-pair` update a working motor's D and M firmware together through the bike's Bluetooth gateway. Bluetooth flashing is experimental and has not been run on hardware yet. Without `--allow-unverified-model` it accepts only EP800 board 1 motors on D 4.1.10, 4.1.11 or 4.2.0. A motor stuck in its bootloader can't be reached over Bluetooth; recover it with a wired SM-PCE02 as below. See [Bluetooth](docs/bluetooth.md#cli) for its options.
+- **Wired dual-MCU pair (`firmware flash wired-pair`)**: updates a working motor's D and M firmware together over a wired SM-PCE02 connection in one serial-bound transaction. By default it performs a non-erasing dry run that backs up settings and validates both the RX and DCAS bootloaders; pass `--write` to sequence D then M and verify both versions and unchanged settings afterward.
+
+```sh
+# 1. Dry run (default): backs up settings and validates both RX and DCAS bootloaders
+cranklink --port usb -s <SERIAL> firmware flash wired-pair \
+  --dcas DUEP800-D.4.2.0.dat --rx DUEP800-M.4.1.11.dat \
+  --expect-dcas-sha256 <D_SHA256> --expect-rx-sha256 <M_SHA256>
+
+# 2. Write D then M in one serial-bound transaction
+cranklink --port usb -s <SERIAL> firmware flash wired-pair \
+  --dcas DUEP800-D.4.2.0.dat --rx DUEP800-M.4.1.11.dat \
+  --expect-dcas-sha256 <D_SHA256> --expect-rx-sha256 <M_SHA256> --write
+```
+
+- **Bluetooth (`firmware flash ble-pair`)**: the web app's firmware view and `firmware flash ble-pair` update a working motor's D and M firmware together through the bike's Bluetooth gateway. Bluetooth flashing is experimental and has not been run on hardware yet. Without `--allow-unverified-model` it accepts only EP800 board 1 motors on D 4.1.10, 4.1.11 or 4.2.0. A motor stuck in its bootloader can't be reached over Bluetooth; recover it with a wired SM-PCE02 as below. See [Bluetooth](docs/bluetooth.md#cli) for its options.
 
 ### Recover a motor stuck in bootloader mode
 
@@ -229,7 +243,7 @@ For bootloader research on a working, powered EP800-CRG, `firmware dump-bootload
 ### More options
 
 - `cranklink --help` and `cranklink <command> --help` list all commands and options.
-- `--json` gives machine-readable output. With it, a wired DCAS or RX dry run and a `ble-pair` dry run print one JSON object (`"dry_run": true`, the verified target and serial, and `requires_*` flags, each true when the `--write` command must carry that option, such as `--expect-sha256` for a plaintext image) instead of the text report, and `firmware probe` prints its JSON only once its checks pass.
+- `--json` gives machine-readable output. With it, a wired DCAS, RX, or `wired-pair` dry run and a `ble-pair` dry run print one JSON object (`"dry_run": true`, the verified target and serial, and `requires_*` flags, each true when the `--write` command must carry that option, such as `--expect-sha256` for a plaintext image) instead of the text report, and `firmware probe` prints its JSON only once its checks pass.
 - Environment variables: `CRANKLINK_PORT`, `CRANKLINK_SERIAL` and `CRANKLINK_FORMAT` (`json` or `text`) stand in for `--port`, `-s` and `--format` when those are omitted; `CRANKLINK_PASSKEY` supplies the passkey for `ble:` ports.
 - `cranklink --port usb session` serves a read-only JSON-RPC 2.0 driver on stdin and stdout for scripts and agents (wired ports only); see [JSON-RPC session](docs/session.md).
 

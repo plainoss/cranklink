@@ -112,20 +112,28 @@ impl BleSession {
             "M erase already attempted or pair already completed; no automatic replay"
         );
         let backup = stage("settings-backup")?;
-        let saved: serde_json::Value = serde_json::from_slice(&crate::storage::read_bounded(
-            Path::new(backup["path"].as_str().context("missing original backup")?),
-            1024 * 1024,
-        )?)?;
-        ensure!(
-            saved["serial"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(&hex::encode(expected_serial)))
-                && saved["unavailable"]
-                    .as_object()
-                    .is_some_and(|m| m.is_empty())
-                && saved["values"].as_object().is_some_and(|m| !m.is_empty()),
-            "original serial-bound full backup is unavailable"
-        );
+        if backup["skipped"] == true {
+            ensure!(
+                crate::registry::motor_family(boot_series, boot_unit)
+                    .is_some_and(|family| family.default_settings_slug.is_none()),
+                "skipped settings backup is only valid for motors without named settings support"
+            );
+        } else {
+            let saved: serde_json::Value = serde_json::from_slice(&crate::storage::read_bounded(
+                Path::new(backup["path"].as_str().context("missing original backup")?),
+                1024 * 1024,
+            )?)?;
+            ensure!(
+                saved["serial"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&hex::encode(expected_serial)))
+                    && saved["unavailable"]
+                        .as_object()
+                        .is_some_and(|m| m.is_empty())
+                    && saved["values"].as_object().is_some_and(|m| !m.is_empty()),
+                "original serial-bound full backup is unavailable"
+            );
+        }
         // A mismatched pair can explicitly reject the application version
         // request with 39. No other setup error is admitted by this path.
         if let Err(error) = self.start_component(None, None) {
@@ -163,7 +171,7 @@ impl BleSession {
             .find(|r| r["stage"] == "application-before")
             .and_then(|r| r["data"]["cargo"].as_str())
             .unwrap_or("00-CRG");
-        let cargo = self.command(slot, 0x16, 0x7c, &[0], 0x7e)?;
+        let cargo = crate::motor_support::read_params(self, slot, boot_series)?;
         ensure!(
             String::from_utf8_lossy(&cargo).trim_end_matches('\0') == expected_cargo,
             "continuation cargo mismatch"

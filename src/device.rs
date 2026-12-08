@@ -69,13 +69,7 @@ impl UnitIdentity {
         Ok(())
     }
     pub fn is_motor(&self) -> bool {
-        matches!(
-            (self.model_series, self.model_unit),
-            (
-                0x08 | 0x0a | 0x0c | 0x12 | 0x15 | 0x20 | 0x21 | 0x23 | 0x30 | 0x35 | 0x37 | 0x38,
-                0
-            )
-        )
+        crate::registry::is_motor(self.model_series, self.model_unit)
     }
     pub fn resolve_name(&mut self, commands: &mut impl UnitCommands) -> Result<()> {
         let resolved = crate::unit_models::read_identification(
@@ -108,8 +102,8 @@ impl UnitIdentity {
             "slot {} is not a catalogued component (series {:02X}, unit {:02X}); inspect units before starting a settings session",
             self.slot, self.model_series, self.model_unit
         );
-        // A drive unit outside the motor families (e.g. DU-E5000) must not
-        // take the generic component path with its motor-specific services.
+        // Any drive unit outside the motor registry must not take the generic
+        // component path with its non-motor services.
         ensure!(
             !self
                 .model_candidates
@@ -220,12 +214,21 @@ impl UnitCommands for Session {
             let prev = self.target_slot;
             self.target(0)?;
             let reply = self.command(0, 2, 0x14, &[slot], 0x16);
-            if let Some(prev_slot) = prev {
-                if prev_slot != 0 {
-                    let _ = self.target(prev_slot);
+            let restore = match prev {
+                Some(prev_slot) if prev_slot != 0 => self.target(prev_slot).with_context(|| {
+                    format!("restore target slot {prev_slot} after stock identity query")
+                }),
+                _ => Ok(()),
+            };
+            let stock = match (reply, restore) {
+                (Ok(stock), Ok(())) => stock,
+                (Err(err), Ok(())) | (Ok(_), Err(err)) => return Err(err),
+                (Err(err), Err(restore_err)) => {
+                    return Err(
+                        restore_err.context(format!("{err:#}\nAlso failed to restore target slot"))
+                    );
                 }
-            }
-            let stock = reply?;
+            };
             ensure!(stock.len() >= 3, "truncated slave component stock identity");
             return Ok(stock);
         }
@@ -935,7 +938,7 @@ impl Session {
         }
         let cargo = crate::motor_support::read_params(self, slot, unit.model_series)?;
         ensure!(
-            matches!(unit.model_series, 0x08 | 0x0a) || cargo.len() >= 7,
+            !crate::registry::has_product_params(unit.model_series) || cargo.len() >= 7,
             "truncated cargo attribute reply: {}",
             hex::encode(&cargo)
         );
@@ -1947,20 +1950,29 @@ pub(crate) mod tests {
         assert!(session.normal_slot.is_none());
     }
     #[test]
-    fn unsupported_drive_unit_is_not_admitted_as_a_component() {
-        let mut commands = discovery_steps(&[13]);
-        commands.extend([
-            (frame(6, &[13]), frame(0x26, &[0])),
-            stock_step(13, 0x22, 0),
-        ]);
-        let (mut session, steps) = scripted(commands);
-        let error = session
-            .normal_start_component(Some(13), None)
+    fn du_e5000_is_recognized_as_a_motor_and_unregistered_du_is_rejected_as_component() {
+        let e5000 = UnitIdentity::from_reply(13, vec![13, 0x22, 0]).unwrap();
+        assert!(e5000.is_motor());
+
+        // Defensive check: a synthetic unregistered drive-unit identity still cannot
+        // take the generic component path.
+        let mut synthetic = UnitIdentity {
+            slot: 13,
+            model_series: 0xfe,
+            model_unit: 0x00,
+            model: None,
+            model_candidates: vec!["DU-SYNTHETIC"],
+            part: None,
+            model_params: None,
+            raw: vec![0xfe, 0x00],
+        };
+        let (mut session, steps) = scripted(vec![]);
+        let error = synthetic
+            .prepare_session(&mut session, true)
             .unwrap_err()
             .to_string();
         assert!(error.contains("unsupported drive unit"), "{error}");
         assert!(steps.borrow().is_empty());
-        assert!(session.normal_slot.is_none());
     }
     #[test]
     fn unresolved_lever_part_is_rejected_before_pc_link() {
@@ -2730,6 +2742,31 @@ pub(crate) mod tests {
         assert!(!session.slave_mode);
         assert!(steps.borrow().is_empty());
     }
+    #[test]
+    fn slave_model_identity_propagates_target_slot_restore_error() {
+        // In slave mode, model_identity switches target to 0, queries 02/14, then restores prev_slot.
+        // If restoring prev_slot fails, the error must not be silently swallowed.
+        let commands = vec![
+            (frame(6, &[0]), frame(0x26, &[0])),
+            (
+                frame(0x48, &[0, 2, 0x14, 13]),
+                frame(0x48, &[3, 2, 0x16, 13, 0x12, 0x00]),
+            ),
+            // Target restore to slot 13 fails with non-zero status.
+            (frame(6, &[13]), frame(0x26, &[1])),
+        ];
+        let (mut session, steps) = scripted(commands);
+        session.slave_mode = true;
+        session.pc_slot = 3;
+        session.target_slot = Some(13);
+        let err = UnitCommands::model_identity(&mut session, 13).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("restore target slot 13"),
+            "{err:#}"
+        );
+        assert!(steps.borrow().is_empty());
+    }
+
     #[test]
     fn wired_command_rejection_explains_status_003a() {
         let (mut session, steps) = scripted(vec![(

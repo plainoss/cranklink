@@ -462,6 +462,30 @@ enum FlashCommand {
         #[arg(long)]
         write: bool,
     },
+    /// Program dual-MCU D+M in one serial-bound transaction over wired connection
+    WiredPair {
+        /// Path to DCAS container file (.dat)
+        #[arg(long)]
+        dcas: PathBuf,
+        /// Path to Renesas RX container file (.dat)
+        #[arg(long)]
+        rx: PathBuf,
+        /// Expected DCAS file SHA-256; required to write a plaintext D image (no container checksum)
+        #[arg(long)]
+        expect_dcas_sha256: Option<String>,
+        /// Expected RX file SHA-256; required to write a plaintext M image (no container checksum)
+        #[arg(long)]
+        expect_rx_sha256: Option<String>,
+        /// Transaction journal path (auto-generated if omitted)
+        #[arg(long)]
+        journal: Option<PathBuf>,
+        /// Full settings backup path (auto-generated if omitted)
+        #[arg(long)]
+        backup: Option<PathBuf>,
+        /// Commit destructive programming (default: safe dry-run)
+        #[arg(long)]
+        write: bool,
+    },
     /// Program dual-MCU D+M in one serial-bound transaction over BLE relay (BLE only)
     BlePair {
         /// Path to DCAS container file (.dat)
@@ -891,37 +915,52 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
-/// The exact command to resume an interrupted write on the same adapter and slot.
-fn recovery_command(
-    target: &str,
-    port: Option<&str>,
+struct RecoveryCommandArgs<'a> {
+    target: &'a str,
+    port: Option<&'a str>,
     slot: Option<u8>,
-    serial: &str,
-    file: &Path,
-    companion: &Path,
-    expect_sha256: Option<&str>,
+    serial: &'a str,
+    file: &'a Path,
+    companion: &'a Path,
+    expect_sha256: Option<&'a str>,
     allow_unverified_model: bool,
-) -> String {
+}
+
+/// The exact command to resume an interrupted write on the same adapter and slot.
+fn recovery_command(args: RecoveryCommandArgs<'_>) -> String {
     let mut command = String::from("cranklink");
-    if let Some(port) = port {
+    if let Some(port) = args.port {
         command.push_str(&format!(" --port {}", shell_quote(port)));
     }
-    if let Some(slot) = slot {
+    if let Some(slot) = args.slot {
         command.push_str(&format!(" --slot {slot}"));
     }
     command.push_str(&format!(
-        " -s {serial} firmware flash {target} {} --companion {}",
-        shell_quote(&file.display().to_string()),
-        shell_quote(&companion.display().to_string())
+        " -s {} firmware flash {} {} --companion {}",
+        args.serial,
+        args.target,
+        shell_quote(&args.file.display().to_string()),
+        shell_quote(&args.companion.display().to_string())
     ));
-    if let Some(sha256) = expect_sha256 {
+    if let Some(sha256) = args.expect_sha256 {
         command.push_str(&format!(" --expect-sha256 {sha256}"));
     }
     command.push_str(" --recovery --write");
-    if allow_unverified_model {
+    if args.allow_unverified_model {
         command.push_str(" --allow-unverified-model");
     }
     command
+}
+
+fn parse_serial_bytes(serial_str: &str) -> Result<[u8; 6]> {
+    let bytes = hex::decode(serial_str)
+        .with_context(|| format!("invalid motor serial hex '{serial_str}'"))?;
+    <[u8; 6]>::try_from(bytes.as_slice()).map_err(|_| {
+        anyhow::anyhow!(
+            "motor serial must decode to exactly 6 bytes (12 hex digits), got {} bytes",
+            bytes.len()
+        )
+    })
 }
 
 /// The warning for a write that failed after it started. Bluetooth has no
@@ -1318,12 +1357,12 @@ fn execute_firmware_command(
                         });
                         let report = crate::recovery::recover_bridge(
                             crate::recovery::BridgeOptions {
-                                port: port.as_deref().unwrap_or("usb"),
+                                port: port.unwrap_or("usb"),
                                 dcas: &file,
                                 companion: &companion,
                                 serial: expect_serial,
                                 journal: &journal,
-                                trace: trace.as_deref(),
+                                trace,
                                 countdown: countdown.unwrap_or(10),
                                 attempts: attempts.unwrap_or(20),
                                 write,
@@ -1362,8 +1401,7 @@ fn execute_firmware_command(
                 let serial_str = expect_serial.ok_or_else(|| {
                     anyhow::anyhow!("flashing requires motor serial (--expect-serial <12-HEX>)")
                 })?;
-                let serial = hex::decode(serial_str)?;
-                ensure!(serial.len() == 6, "expected six-byte serial");
+                let serial = parse_serial_bytes(serial_str)?;
 
                 let journal_path = journal.unwrap_or_else(|| {
                     PathBuf::from(format!(
@@ -1525,16 +1563,17 @@ fn execute_firmware_command(
                     Err(e) => {
                         let e = journal_failure(&mut jnl, "uncertain", e);
                         // The bootloader keeps the slot it was entered at; 31 is the recovery default.
-                        let command = recovery_command(
-                            "dcas",
+                        let command = recovery_command(RecoveryCommandArgs {
+                            target: "dcas",
                             port,
-                            Some(boot.slot).filter(|slot| *slot != 31),
-                            serial_str,
-                            &file,
-                            &companion,
-                            (!fw.metadata.encrypted).then_some(fw.metadata.source_sha256.as_str()),
+                            slot: Some(boot.slot).filter(|slot| *slot != 31),
+                            serial: serial_str,
+                            file: &file,
+                            companion: &companion,
+                            expect_sha256: (!fw.metadata.encrypted)
+                                .then_some(fw.metadata.source_sha256.as_str()),
                             allow_unverified_model,
-                        );
+                        });
                         err_println!(
                             "{}",
                             interrupted_flash_banner(&journal_path, &command, false)
@@ -1617,8 +1656,7 @@ fn execute_firmware_command(
                 let serial_str = expect_serial.ok_or_else(|| {
                     anyhow::anyhow!("flashing requires motor serial (--expect-serial <12-HEX>)")
                 })?;
-                let serial = hex::decode(serial_str)?;
-                ensure!(serial.len() == 6, "expected six-byte serial");
+                let serial = parse_serial_bytes(serial_str)?;
 
                 let journal_path = journal.unwrap_or_else(|| {
                     PathBuf::from(format!(
@@ -1639,7 +1677,9 @@ fn execute_firmware_command(
                         .and_then(|()| {
                             ensure!(
                                 before.dcas_version == d.metadata.version.to_string(),
-                                "live D version differs from supplied companion; flash D first"
+                                "live D version ({}) differs from supplied companion ({}); use `firmware flash wired-pair` to upgrade both D and M together, or flash D first",
+                                before.dcas_version,
+                                d.metadata.version
                             );
                             Ok(())
                         });
@@ -1782,16 +1822,17 @@ fn execute_firmware_command(
                     }
                     Err(e) => {
                         let e = journal_failure(&mut jnl, "uncertain", e);
-                        let command = recovery_command(
-                            "rx",
+                        let command = recovery_command(RecoveryCommandArgs {
+                            target: "rx",
                             port,
                             slot,
-                            serial_str,
-                            &file,
-                            &companion,
-                            (!fw.metadata.encrypted).then_some(fw.metadata.source_sha256.as_str()),
+                            serial: serial_str,
+                            file: &file,
+                            companion: &companion,
+                            expect_sha256: (!fw.metadata.encrypted)
+                                .then_some(fw.metadata.source_sha256.as_str()),
                             allow_unverified_model,
-                        );
+                        });
                         err_println!(
                             "{}",
                             interrupted_flash_banner(&journal_path, &command, false)
@@ -1841,11 +1882,505 @@ fn execute_firmware_command(
                 }
                 Ok(())
             }
+            FlashCommand::WiredPair {
+                dcas,
+                rx,
+                expect_dcas_sha256,
+                expect_rx_sha256,
+                journal,
+                backup,
+                write,
+            } => execute_wired_pair(
+                port,
+                trace,
+                slot,
+                expect_serial,
+                allow_unverified_model,
+                WiredPairOptions {
+                    dcas,
+                    rx,
+                    expect_dcas_sha256,
+                    expect_rx_sha256,
+                    journal,
+                    backup,
+                    write,
+                },
+                is_json,
+            ),
             FlashCommand::BlePair { .. } => {
                 anyhow::bail!("flash ble-pair requires a Bluetooth port (--port ble:DEVICE_ID)")
             }
         },
     }
+}
+
+struct WiredPairOptions {
+    dcas: PathBuf,
+    rx: PathBuf,
+    expect_dcas_sha256: Option<String>,
+    expect_rx_sha256: Option<String>,
+    journal: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    write: bool,
+}
+
+fn execute_wired_pair(
+    port: Option<&str>,
+    trace: Option<&std::path::Path>,
+    slot: Option<u8>,
+    expect_serial: Option<&str>,
+    allow_unverified_model: bool,
+    opts: WiredPairOptions,
+    is_json: bool,
+) -> Result<()> {
+    let WiredPairOptions {
+        dcas,
+        rx,
+        expect_dcas_sha256,
+        expect_rx_sha256,
+        journal,
+        backup,
+        write,
+    } = opts;
+
+    let serial_str = expect_serial.ok_or_else(|| {
+        anyhow::anyhow!("flashing requires motor serial (--expect-serial <12-HEX>)")
+    })?;
+    let serial = parse_serial_bytes(serial_str)?;
+
+    let d = Firmware::load(&dcas)?;
+    let m = Firmware::load(&rx)?;
+    ensure!(
+        d.metadata.kind.is_dcas() && m.metadata.kind == FirmwareKind::Renesas,
+        "flash wired-pair requires D and M images"
+    );
+    d.validate_companion(&m)?;
+
+    if let Some(exp) = &expect_dcas_sha256 {
+        ensure!(
+            d.metadata.source_sha256.eq_ignore_ascii_case(exp),
+            "DCAS firmware SHA-256 mismatch"
+        );
+    }
+    if let Some(exp) = &expect_rx_sha256 {
+        ensure!(
+            m.metadata.source_sha256.eq_ignore_ascii_case(exp),
+            "RX firmware SHA-256 mismatch"
+        );
+    }
+    if write {
+        ensure_plaintext_hash(
+            &d,
+            &dcas,
+            expect_dcas_sha256.as_deref(),
+            "--expect-dcas-sha256",
+        )?;
+        ensure_plaintext_hash(&m, &rx, expect_rx_sha256.as_deref(), "--expect-rx-sha256")?;
+    }
+
+    let backup_path = backup.unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "backup-firmware-preupdate-{}-{}.json",
+            serial_str,
+            crate::platform::now_ms()
+        ))
+    });
+    ensure!(
+        !crate::storage::exists(&backup_path)?,
+        "backup file already exists"
+    );
+
+    let journal_path = journal.unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "cranklink-flash-wiredpair-{}-{}.journal.jsonl",
+            serial_str,
+            crate::platform::now_ms()
+        ))
+    });
+    let mut jnl = Journal::new(&journal_path)?;
+    jnl.record(
+        "inputs",
+        &serde_json::json!({
+            "dcas": d.metadata,
+            "rx": m.metadata,
+            "write": write,
+            "serial": serial_str,
+            "transport": "wired"
+        }),
+    )?;
+
+    let mut s = Session::open(port.unwrap_or("auto"), trace)?;
+    s.initialize()?;
+    let before = s.normal_start(slot)?;
+    jnl.record("application-before", &before)?;
+    if let Err(e) =
+        check_application_serial(&mut s, before.slot, &serial).context("bootloader not entered")
+    {
+        let e = journal_failure(&mut jnl, "preflight-rejected", e);
+        let stop = s
+            .normal_stop()
+            .context("preflight rejected image; PC-link stop failed");
+        return finish_operation(Err(e), stop);
+    }
+
+    let settings_before = match firmware_settings_backup(&mut s, &before, serial_str, &backup_path)
+    {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            let e = journal_failure(&mut jnl, "preflight-rejected", e);
+            let stop = s
+                .normal_stop()
+                .context("settings backup failed; PC-link stop failed");
+            return finish_operation(Err(e), stop);
+        }
+    };
+    let backup_skipped = settings_before.is_none();
+    if backup_skipped {
+        jnl.record(
+            "settings-backup",
+            &serde_json::json!({
+                "skipped": true,
+                "reason": "named settings are not implemented for this motor",
+                "serial": serial_str
+            }),
+        )?;
+    } else {
+        jnl.record(
+            "settings-backup",
+            &serde_json::json!({"path": backup_path, "serial": serial_str}),
+        )?;
+    }
+
+    // Probe RX bootloader first (non-erasing) and verify its capabilities before touching DCAS.
+    let rx_boot = read_rx_boot_unerased(&mut s, before.slot, false, Some(&mut jnl))?;
+    let returned_after_rx = start_rx_session_after_reset(&mut s, Some(before.slot), false)
+        .map_err(|e| journal_failure(&mut jnl, "application-return-failed", e))?;
+    if let Err(e) = crate::rx::validate_fast_capabilities(&rx_boot, allow_unverified_model) {
+        let e = journal_failure(&mut jnl, "guard-rejected", e);
+        let stop = s
+            .normal_stop()
+            .context("RX capability check rejected image; PC-link stop failed");
+        return finish_operation(Err(e), stop);
+    }
+    let active_slot = returned_after_rx.identity.slot;
+
+    // Enter DCAS bootloader and verify target/board/serial/policy.
+    let boot = match s.boot_start_at(true, Some(active_slot)) {
+        Ok(boot) => boot,
+        Err(e) => {
+            let e = journal_failure(&mut jnl, "boot-entry-failed", e);
+            err_println!(
+                "{}",
+                bootloader_guidance(port, active_slot, "Bootloader entry did not complete")
+            );
+            return Err(e);
+        }
+    };
+    let guard = jnl.record("dcas-boot-before", &boot).and_then(|()| {
+        check_serial(&boot.serial, &serial)?;
+        d.validate_target_with_policy(
+            boot.series,
+            boot.unit,
+            boot.board,
+            Version(boot.version),
+            allow_unverified_model,
+        )
+    });
+    let profile = match guard {
+        Ok(p) => p,
+        Err(e) => {
+            let e = journal_failure(&mut jnl, "guard-rejected", e);
+            let reset = s
+                .boot_reset()
+                .context("guard rejected image; application reset failed");
+            if reset.is_err() {
+                err_println!(
+                    "{}",
+                    bootloader_guidance(
+                        port,
+                        active_slot,
+                        "The bootloader reset was not acknowledged"
+                    )
+                );
+            }
+            return finish_operation(Err(e), reset);
+        }
+    };
+
+    if !write {
+        let returned = verify_application_return(
+            &mut s,
+            port,
+            Some(active_slot),
+            &before,
+            "wired pair dry run",
+        );
+        let after =
+            returned.map_err(|e| journal_failure(&mut jnl, "application-return-failed", e))?;
+        jnl.record("application-return-verified", &after)?;
+        jnl.record("dry-run-complete", &boot)?;
+        let needs_opt_in = profile.verification_tier
+            != crate::firmware::VerificationTier::HardwareVerified
+            || rx_boot.retry_capable;
+        if is_json {
+            out_println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "transport": "wired",
+                    "write": false,
+                    "dry_run": true,
+                    "target": "wired-pair",
+                    "family": profile.family_name,
+                    "verification_tier": profile.verification_tier,
+                    "serial": serial_str,
+                    "boot": boot,
+                    "rx_boot": rx_boot,
+                    "backup": (!backup_skipped).then_some(&backup_path),
+                    "backup_skipped": backup_skipped,
+                    "flash_state": "unmodified",
+                    "requires_expect_dcas_sha256": !d.metadata.encrypted,
+                    "requires_expect_rx_sha256": !m.metadata.encrypted,
+                    "requires_allow_unverified_model": needs_opt_in,
+                }))?
+            );
+            return Ok(());
+        }
+        out_println!("\n[DRY RUN - VALIDATION ONLY]");
+        out_println!(
+            "- DCAS & RX Bootloader Handshakes: Verified ({} {:?} v{}.{}.{}.{}, Board {}, RX Seq {})",
+            profile.family_name,
+            profile.dcas_kind,
+            boot.version[0],
+            boot.version[1],
+            boot.version[2],
+            boot.version[3],
+            boot.board,
+            rx_boot.capability_sequence
+        );
+        out_println!("- Motor Serial: Verified ({})", serial_str);
+        if backup_skipped {
+            out_println!("- Pre-Update Settings Backup: Skipped (named settings not implemented for this motor)");
+        } else {
+            out_println!(
+                "- Pre-Update Settings Backup: Saved ({})",
+                backup_path.display()
+            );
+        }
+        out_println!("- DCAS Integrity: {}", integrity_label(&d.metadata));
+        out_println!("- RX Integrity: {}", integrity_label(&m.metadata));
+        out_println!("- Flash State: UNMODIFIED (No bytes written)");
+        out_println!("- Application Return: Verified");
+        for (name, meta, expected, flag) in [
+            (
+                "D",
+                &d.metadata,
+                &expect_dcas_sha256,
+                "--expect-dcas-sha256",
+            ),
+            ("M", &m.metadata, &expect_rx_sha256, "--expect-rx-sha256"),
+        ] {
+            if !meta.encrypted && expected.is_none() {
+                out_println!(">> Writing the plaintext {name} image also requires {flag} <SHA-256 of the file you verified>.");
+            }
+        }
+        if needs_opt_in {
+            out_println!(
+                ">> To execute live flash programming on {}, add --write (keeping --allow-unverified-model).\n",
+                profile.family_name
+            );
+        } else {
+            out_println!(">> To execute live flash programming, add the --write flag.\n");
+        }
+        return Ok(());
+    }
+
+    // Stage 1: Program DCAS (D).
+    jnl.record("dcas-destructive-start", &d.metadata)?;
+    let dcas_receipt = match s.flash_dcas(&d.data, &boot, progress_reporter()) {
+        Ok(r) => r,
+        Err(e) => {
+            let e = journal_failure(&mut jnl, "uncertain", e);
+            let command = recovery_command(RecoveryCommandArgs {
+                target: "dcas",
+                port,
+                slot: Some(boot.slot).filter(|slot| *slot != 31),
+                serial: serial_str,
+                file: &dcas,
+                companion: &rx,
+                expect_sha256: (!d.metadata.encrypted).then_some(d.metadata.source_sha256.as_str()),
+                allow_unverified_model,
+            });
+            err_println!(
+                "{}",
+                interrupted_flash_banner(&journal_path, &command, false)
+            );
+            return Err(e);
+        }
+    };
+    let _ = jnl.record("dcas-finish-and-reset", &dcas_receipt);
+
+    // Return to application between D and M. When M is also advancing, D_new + M_old
+    // may refuse the 01/2C version query, so use the RX-recovery startup path.
+    let rx_changes = before.rx_version != m.metadata.version.to_string();
+    let middle = start_rx_session_after_reset(&mut s, Some(before.slot), rx_changes)
+        .context("application did not return after D programming")
+        .map_err(|e| {
+            let e = journal_failure(&mut jnl, "application-return-failed", e);
+            err_println!(
+                "{}",
+                bootloader_guidance(
+                    port,
+                    boot.slot,
+                    "The application did not answer after D programming finished"
+                )
+            );
+            e
+        })?;
+    if let Err(e) = check_application_serial(&mut s, middle.identity.slot, &serial).and_then(|()| {
+        ensure!(
+            middle.identity.cargo == before.cargo,
+            "cargo identity changed after D programming"
+        );
+        if !rx_changes {
+            ensure!(
+                middle.identity.dcas_version == d.metadata.version.to_string(),
+                "D version readback mismatch after D programming"
+            );
+            ensure!(
+                middle.identity.rx_version == before.rx_version,
+                "RX version changed unexpectedly after D programming"
+            );
+        }
+        Ok(())
+    }) {
+        let e = journal_failure(&mut jnl, "verification-failed", e);
+        let stop = s
+            .normal_stop()
+            .context("mid-pair verification failed; PC-link stop failed");
+        return finish_operation(Err(e), stop);
+    }
+    jnl.record("application-between", &middle)?;
+
+    // Stage 2: Program Renesas RX (M).
+    jnl.record("rx-destructive-start", &m.metadata)?;
+    let rx_receipt = match crate::rx::flash_with_policy(
+        &mut s,
+        middle.identity.slot,
+        &m,
+        allow_unverified_model,
+        progress_reporter(),
+    ) {
+        Ok(r) => r,
+        Err(e) if e.is::<crate::rx::RefusedBeforeErase>() => {
+            let e = journal_failure(&mut jnl, "refused-before-erase", e);
+            let restarted = return_after_rx_refusal(
+                &mut s,
+                &e,
+                middle.identity.slot,
+                rx_changes,
+                Some(&mut jnl),
+            );
+            return finish_operation(Err(e), restarted);
+        }
+        Err(e) => {
+            let e = journal_failure(&mut jnl, "uncertain", e);
+            let command = recovery_command(RecoveryCommandArgs {
+                target: "rx",
+                port,
+                slot: Some(middle.identity.slot),
+                serial: serial_str,
+                file: &rx,
+                companion: &dcas,
+                expect_sha256: (!m.metadata.encrypted).then_some(m.metadata.source_sha256.as_str()),
+                allow_unverified_model,
+            });
+            err_println!(
+                "{}",
+                interrupted_flash_banner(&journal_path, &command, false)
+            );
+            return Err(e);
+        }
+    };
+    let finished = jnl.record("rx-finish-and-reset", &rx_receipt);
+    let returned = flashed_application_return(
+        &mut s,
+        Some(before.slot),
+        port,
+        None,
+        &mut jnl,
+        &journal_path,
+    )?;
+    let after = &returned.identity;
+    let settings_check: Result<Option<bool>> = if let Some(before_snapshot) = &settings_before {
+        execute_settings(
+            &mut s,
+            after,
+            &SettingsCommand::Read {
+                name: None,
+                output: None,
+            },
+            None,
+        )
+        .and_then(|settings_after| {
+            let settings_journaled = jnl.record("settings-after", &settings_after);
+            let equal = crate::settings::decoded_snapshots_equal(before_snapshot, &settings_after);
+            ensure!(
+                equal,
+                "settings changed after firmware operation; inspect backup and journal"
+            );
+            settings_journaled?;
+            Ok(Some(true))
+        })
+    } else {
+        Ok(None)
+    };
+    let mut settings_unchanged = None;
+    verify_flashed_application(
+        &mut s,
+        &mut jnl,
+        finished,
+        &returned,
+        &serial,
+        serial_str,
+        || {
+            ensure!(
+                after.cargo == before.cargo,
+                "cargo identity changed after pair operation"
+            );
+            ensure!(
+                after.dcas_version == d.metadata.version.to_string(),
+                "final D version mismatch"
+            );
+            ensure!(
+                after.rx_version == m.metadata.version.to_string(),
+                "final RX version mismatch"
+            );
+            settings_unchanged = settings_check?;
+            Ok(())
+        },
+    )?;
+    if is_json {
+        out_println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "transport": "wired",
+                "write": true,
+                "target": "wired-pair",
+                "serial": serial_str,
+                "application_before": before,
+                "application_after": after,
+                "backup": (!backup_skipped).then_some(&backup_path),
+                "backup_skipped": backup_skipped,
+                "settings_unchanged": settings_unchanged,
+            }))?
+        );
+    } else {
+        out_println!("Wired firmware pair flashed successfully:");
+        out_println!("  Model Cargo: {}", after.cargo);
+        out_println!("  DCAS (D):    v{}", after.dcas_version);
+        out_println!("  Renesas (M): v{}", after.rx_version);
+    }
+    Ok(())
 }
 
 fn execute_adapter_command(
@@ -1984,7 +2519,9 @@ fn execute_ble(cli: Cli, is_json: bool) -> Result<()> {
             } => {
                 let detection = session.detect_system()?;
                 if is_json {
-                    Ok(Some(serde_json::to_value(detection)?))
+                    let mut val = serde_json::to_value(&detection)?;
+                    val["preferred_routing"] = serde_json::to_value(detection.preferred_routing())?;
+                    Ok(Some(val))
                 } else {
                     out_println!(
                         "Bluetooth system: {} ({})",
@@ -2161,7 +2698,7 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
     let serial_str = cli.expect_serial.as_deref().ok_or_else(|| {
         anyhow::anyhow!("BLE firmware flashing requires --expect-serial <12-HEX>")
     })?;
-    let serial: [u8; 6] = hex::decode(serial_str)?.try_into().unwrap();
+    let serial = parse_serial_bytes(serial_str)?;
 
     let d = Firmware::load(dcas)?;
     let m = Firmware::load(rx)?;
@@ -2220,7 +2757,10 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
             crate::platform::now_ms()
         ))
     });
-    ensure!(!backup_path.exists(), "backup file already exists");
+    ensure!(
+        !crate::storage::exists(&backup_path)?,
+        "backup file already exists"
+    );
 
     let journal_path = journal.clone().unwrap_or_else(|| {
         PathBuf::from(format!(
@@ -2272,10 +2812,22 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
         );
         jnl.record("application-before", &before)?;
         let settings_before = ble_firmware_backup(&mut session, &before, serial_str, &backup_path)?;
-        jnl.record(
-            "settings-backup",
-            &serde_json::json!({"path": backup_path, "serial": serial_str}),
-        )?;
+        let backup_skipped = settings_before.is_none();
+        if backup_skipped {
+            jnl.record(
+                "settings-backup",
+                &serde_json::json!({
+                    "skipped": true,
+                    "reason": "named settings are not implemented for this motor",
+                    "serial": serial_str
+                }),
+            )?;
+        } else {
+            jnl.record(
+                "settings-backup",
+                &serde_json::json!({"path": backup_path, "serial": serial_str}),
+            )?;
+        }
 
         let mut link = session.motor_firmware_with_policy(&serial, allow_model)?;
         // enter_rx resets a refusing RX bootloader; also restore normal routing.
@@ -2330,10 +2882,14 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
                     profile.family_name
                 );
                 out_println!("- Motor Serial: Verified ({})", serial_str);
-                out_println!(
-                    "- Pre-Update Settings Backup: Saved ({})",
-                    backup_path.display()
-                );
+                if backup_skipped {
+                    out_println!("- Pre-Update Settings Backup: Skipped (named settings not implemented for this motor)");
+                } else {
+                    out_println!(
+                        "- Pre-Update Settings Backup: Saved ({})",
+                        backup_path.display()
+                    );
+                }
                 out_println!("- DCAS Integrity: {}", integrity_label(&d.metadata));
                 out_println!("- RX Integrity: {}", integrity_label(&m.metadata));
                 out_println!("- Flash State: UNMODIFIED (No bytes written)");
@@ -2358,7 +2914,8 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
                 "dry_run": true,
                 "family": profile.family_name,
                 "verification_tier": profile.verification_tier,
-                "backup": backup_path,
+                "backup": (!backup_skipped).then_some(&backup_path),
+                "backup_skipped": backup_skipped,
                 "flash_state": "unmodified",
                 // Each requires_* flag names an option --write must carry.
                 "requires_expect_dcas_sha256": !d.metadata.encrypted,
@@ -2369,16 +2926,16 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
 
         jnl.record("dcas-destructive-start", &d.metadata)?;
         // The bootloader keeps the slot it was entered at; 31 is the recovery default.
-        recovery = Some(recovery_command(
-            "dcas",
-            None,
-            Some(boot.slot).filter(|slot| *slot != 31),
-            serial_str,
-            dcas,
-            rx,
-            (!d.metadata.encrypted).then_some(d.metadata.source_sha256.as_str()),
-            allow_model,
-        ));
+        recovery = Some(recovery_command(RecoveryCommandArgs {
+            target: "dcas",
+            port: None,
+            slot: Some(boot.slot).filter(|slot| *slot != 31),
+            serial: serial_str,
+            file: dcas,
+            companion: rx,
+            expect_sha256: (!d.metadata.encrypted).then_some(d.metadata.source_sha256.as_str()),
+            allow_unverified_model: allow_model,
+        }));
         let receipt = link.flash_dcas(&d.data, &boot, progress_reporter())?;
         recovery = None;
         jnl.record("dcas-finish-and-reset", &receipt)?;
@@ -2420,16 +2977,16 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
         }
         jnl.record("rx-destructive-start", &m.metadata)?;
         // D answers again, so the wired adapter finds the motor by discovery.
-        recovery = Some(recovery_command(
-            "rx",
-            None,
-            None,
-            serial_str,
-            rx,
-            dcas,
-            (!m.metadata.encrypted).then_some(m.metadata.source_sha256.as_str()),
-            allow_model,
-        ));
+        recovery = Some(recovery_command(RecoveryCommandArgs {
+            target: "rx",
+            port: None,
+            slot: None,
+            serial: serial_str,
+            file: rx,
+            companion: dcas,
+            expect_sha256: (!m.metadata.encrypted).then_some(m.metadata.source_sha256.as_str()),
+            allow_unverified_model: allow_model,
+        }));
         let receipt = link.flash_rx(&m, boot, progress_reporter())?;
         recovery = None;
         jnl.record("rx-finish-and-reset", &receipt)?;
@@ -2449,20 +3006,25 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
             "final RX version mismatch"
         );
 
-        let settings_after = execute_settings(
-            &mut session,
-            &after,
-            &SettingsCommand::Read {
-                name: None,
-                output: None,
-            },
-            None,
-        )?;
-        jnl.record("settings-after", &settings_after)?;
-        ensure!(
-            crate::settings::decoded_snapshots_equal(&settings_before, &settings_after),
-            "settings changed after firmware operation; inspect backup and journal"
-        );
+        let settings_unchanged = if let Some(before_snapshot) = &settings_before {
+            let settings_after = execute_settings(
+                &mut session,
+                &after,
+                &SettingsCommand::Read {
+                    name: None,
+                    output: None,
+                },
+                None,
+            )?;
+            jnl.record("settings-after", &settings_after)?;
+            ensure!(
+                crate::settings::decoded_snapshots_equal(before_snapshot, &settings_after),
+                "settings changed after firmware operation; inspect backup and journal"
+            );
+            Some(true)
+        } else {
+            None
+        };
         jnl.record(
             "verified",
             &JournaledApplication {
@@ -2477,7 +3039,9 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
             "serial": serial_str,
             "application_before": before,
             "application_after": after,
-            "settings_unchanged": true
+            "backup": (!backup_skipped).then_some(&backup_path),
+            "backup_skipped": backup_skipped,
+            "settings_unchanged": settings_unchanged
         }))
     })();
 
@@ -2548,12 +3112,33 @@ fn read_ble_passkey(cli: &Cli) -> Result<Option<String>> {
         .transpose()
 }
 
-fn ble_firmware_backup(
-    session: &mut crate::ble::BleSession,
+fn motor_has_settings(
+    session: &mut dyn crate::device::UnitCommands,
+    id: &crate::device::Identity,
+) -> Result<bool> {
+    let identity =
+        crate::device::UnitIdentity::from_reply(id.slot, session.model_identity(id.slot)?)?;
+    if !identity.is_motor() {
+        return Ok(true);
+    }
+    let params = crate::motor_support::read_params(session, id.slot, identity.model_series)?;
+    let support = crate::motor_support::for_motor_params(
+        identity.model_series,
+        identity.model_unit,
+        &params,
+    )?;
+    Ok(support.settings.is_some())
+}
+
+fn firmware_settings_backup(
+    session: &mut dyn crate::device::UnitCommands,
     id: &crate::device::Identity,
     serial: &str,
     path: &std::path::Path,
-) -> Result<serde_json::Value> {
+) -> Result<Option<serde_json::Value>> {
+    if !motor_has_settings(session, id)? {
+        return Ok(None);
+    }
     use std::io::Write;
     let mut backup = execute_settings(
         session,
@@ -2579,7 +3164,16 @@ fn ble_firmware_backup(
     serde_json::to_writer_pretty(&mut f, &backup)?;
     f.write_all(b"\n")?;
     f.sync_all()?;
-    Ok(backup)
+    Ok(Some(backup))
+}
+
+fn ble_firmware_backup(
+    session: &mut crate::ble::BleSession,
+    id: &crate::device::Identity,
+    serial: &str,
+    path: &std::path::Path,
+) -> Result<Option<serde_json::Value>> {
+    firmware_settings_backup(session, id, serial, path)
 }
 
 fn ble_checked_start(
@@ -3132,6 +3726,11 @@ fn execute_settings(
                 identity["model_name"] = serde_json::json!(model_name);
                 identity["model_unit"] = serde_json::json!(stock[2]);
                 snapshot["identity"] = identity;
+                if let Some(constraints) =
+                    crate::domain::read_modern_torque_bounds(session, id.slot, model)
+                {
+                    snapshot["constraints"] = serde_json::to_value(constraints)?;
+                }
                 snapshot
             };
             if let Some(path) = output {
@@ -3417,7 +4016,7 @@ fn print_units_table(units: &[crate::device::UnitIdentity]) {
     }
     out_println!("Connected E-TUBE Components ({} found):\n", units.len());
     out_println!(
-        "  {:<4}  {:<12}  {:<20}  {:<11}  {}",
+        "  {:<4}  {:<16}  {:<20}  {:<11}  {}",
         "SLOT",
         "TYPE",
         "MODEL",
@@ -3425,13 +4024,12 @@ fn print_units_table(units: &[crate::device::UnitIdentity]) {
         "STATUS"
     );
     for u in units {
-        let type_desc = match u.model_unit {
-            0 if u.is_motor() => "Drive Unit",
-            1 => "Switch",
-            2 => "Display",
-            3 | 4 => "Derailleur",
-            _ => "Component",
-        };
+        let type_desc = crate::registry::classify_unit_type(
+            u.model,
+            &u.model_candidates,
+            u.model_series,
+            u.model_unit,
+        );
         let model_desc = if let Some(m) = u.model {
             m.to_string()
         } else if !u.model_candidates.is_empty() {
@@ -3451,7 +4049,7 @@ fn print_units_table(units: &[crate::device::UnitIdentity]) {
             "Unrecognized".to_string()
         };
         out_println!(
-            "  {:<4}  {:<12}  {:<20}  0x{:02X}:0x{:02X}    {}",
+            "  {:<4}  {:<16}  {:<20}  0x{:02X}:0x{:02X}    {}",
             u.slot,
             type_desc,
             model_desc,
@@ -4664,36 +5262,45 @@ mod cli_tests {
     fn recovery_command_keeps_the_failing_port_and_slot() {
         let (d, m) = (Path::new("D.dat"), Path::new("M.dat"));
         assert_eq!(
-            recovery_command(
-                "dcas",
-                Some("COM3"),
-                Some(13),
-                "010203040506",
-                d,
-                m,
-                None,
-                true
-            ),
+            recovery_command(RecoveryCommandArgs {
+                target: "dcas",
+                port: Some("COM3"),
+                slot: Some(13),
+                serial: "010203040506",
+                file: d,
+                companion: m,
+                expect_sha256: None,
+                allow_unverified_model: true,
+            }),
             "cranklink --port COM3 --slot 13 -s 010203040506 firmware flash dcas D.dat \
              --companion M.dat --recovery --write --allow-unverified-model"
         );
         // A plaintext image is written only with its hash; the rerun must carry it.
-        let command = recovery_command("rx", None, None, "010203040506", m, d, Some("ab12"), false);
+        let command = recovery_command(RecoveryCommandArgs {
+            target: "rx",
+            port: None,
+            slot: None,
+            serial: "010203040506",
+            file: m,
+            companion: d,
+            expect_sha256: Some("ab12"),
+            allow_unverified_model: false,
+        });
         assert_eq!(
             command,
             "cranklink -s 010203040506 firmware flash rx M.dat --companion D.dat \
              --expect-sha256 ab12 --recovery --write"
         );
-        let spaced = recovery_command(
-            "dcas",
-            Some("COM3"),
-            Some(13),
-            "010203040506",
-            Path::new("C:\\Users\\First Last\\D's.dat"),
-            m,
-            None,
-            true,
-        );
+        let spaced = recovery_command(RecoveryCommandArgs {
+            target: "dcas",
+            port: Some("COM3"),
+            slot: Some(13),
+            serial: "010203040506",
+            file: Path::new("C:\\Users\\First Last\\D's.dat"),
+            companion: m,
+            expect_sha256: None,
+            allow_unverified_model: true,
+        });
         assert!(
             spaced.contains("'C:\\Users\\First Last\\D'\\''s.dat'"),
             "{spaced}"
@@ -4722,16 +5329,16 @@ mod cli_tests {
     #[test]
     fn an_interrupted_ble_pair_write_points_to_wired_recovery() {
         let journal = Path::new("pair.journal.jsonl");
-        let command = recovery_command(
-            "dcas",
-            None,
-            Some(13),
-            "010203040506",
-            Path::new("D.dat"),
-            Path::new("M.dat"),
-            None,
-            false,
-        );
+        let command = recovery_command(RecoveryCommandArgs {
+            target: "dcas",
+            port: None,
+            slot: Some(13),
+            serial: "010203040506",
+            file: Path::new("D.dat"),
+            companion: Path::new("M.dat"),
+            expect_sha256: None,
+            allow_unverified_model: false,
+        });
         let wired = interrupted_flash_banner(journal, &command, false);
         assert!(
             wired.starts_with(&format!(
@@ -6002,25 +6609,22 @@ mod cli_tests {
             assert_eq!(decision.reason, "explicit --ble-master override");
         }
 
-        for args in [vec![
+        let args = [
             "cranklink",
             "--ble-master=normal",
             "settings",
             "set",
             "destination",
             "3",
-        ]] {
-            let cli = Cli::try_parse_from(args).unwrap();
-            assert_eq!(cli.ble_master, Some(BleRoutingPolicy::Normal));
-            let decision = plan_ble_routing(cli.ble_master, &cli.command);
-            assert_eq!(decision.route, "normal");
-            assert_eq!(decision.reason, "explicit --ble-master=normal override");
-        }
+        ];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(cli.ble_master, Some(BleRoutingPolicy::Normal));
+        let decision = plan_ble_routing(cli.ble_master, &cli.command);
+        assert_eq!(decision.route, "normal");
+        assert_eq!(decision.reason, "explicit --ble-master=normal override");
 
-        for args in [vec!["cranklink", "--ble-master=auto", "probe"]] {
-            let cli = Cli::try_parse_from(args).unwrap();
-            assert_eq!(cli.ble_master, Some(BleRoutingPolicy::Auto));
-        }
+        let cli = Cli::try_parse_from(["cranklink", "--ble-master=auto", "probe"]).unwrap();
+        assert_eq!(cli.ble_master, Some(BleRoutingPolicy::Auto));
 
         // Conflict: --unit-auth and --no-auth
         let conflict = execute(
@@ -6291,5 +6895,218 @@ mod cli_tests {
         ])
         .unwrap();
         assert!(cli.allow_e8000_ble_regulation_writes);
+    }
+
+    #[test]
+    fn parse_serial_bytes_rejects_invalid_and_non_six_byte_hex_without_panicking() {
+        assert_eq!(
+            parse_serial_bytes("010203040506").unwrap(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        for bad in ["", "0102", "01020304050607", "zzzzzzzzzzzz"] {
+            assert!(parse_serial_bytes(bad).is_err(), "expected error for {bad}");
+        }
+    }
+
+    #[test]
+    fn wired_pair_cli_parses_and_enforces_transport_and_read_only_gates() {
+        let cli = Cli::try_parse_from([
+            "cranklink",
+            "--port",
+            "usb",
+            "-s",
+            "010203040506",
+            "firmware",
+            "flash",
+            "wired-pair",
+            "--dcas",
+            "D.dat",
+            "--rx",
+            "M.dat",
+            "--expect-dcas-sha256",
+            "aaaa",
+            "--expect-rx-sha256",
+            "bbbb",
+            "--write",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Firmware {
+                command: FirmwareCommand::Flash {
+                    command: FlashCommand::WiredPair { write: true, .. },
+                    ..
+                }
+            }
+        ));
+        assert!(!read_only_command_allowed(&cli.command));
+        assert!(!ble_command_allowed(&cli.command));
+    }
+
+    #[test]
+    fn firmware_settings_backup_skips_du_e5000_without_creating_file() {
+        struct E5000Motor;
+        impl crate::device::UnitCommands for E5000Motor {
+            fn model_identity(&mut self, slot: u8) -> Result<Vec<u8>> {
+                Ok(vec![slot, 0x22, 0x00])
+            }
+            fn command(
+                &mut self,
+                _: u8,
+                group: u8,
+                command: u8,
+                _: &[u8],
+                _: u8,
+            ) -> Result<Vec<u8>> {
+                match (group, command) {
+                    (0x16, 0x7c) => Ok(vec![0, 0, 0, 0, 0, 0, 0]),
+                    _ => anyhow::bail!("unexpected {group:02x}/{command:02x}"),
+                }
+            }
+        }
+        let id = crate::device::Identity {
+            slot: 13,
+            cargo: String::new(),
+            dcas_version: "4.5.0.0".into(),
+            rx_version: "4.4.8.0".into(),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "cranklink-e5000-backup-skip-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let result = firmware_settings_backup(&mut E5000Motor, &id, "010203040506", &path).unwrap();
+        assert!(result.is_none());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn modern_settings_read_populates_live_17_1c_torque_constraints() {
+        struct ModernMotor {
+            series: u8,
+            params: Vec<u8>,
+            bounds: [u8; 2],
+        }
+        impl crate::device::UnitCommands for ModernMotor {
+            fn model_identity(&mut self, slot: u8) -> Result<Vec<u8>> {
+                Ok(vec![slot, self.series, 0x00])
+            }
+            fn command(
+                &mut self,
+                _: u8,
+                group: u8,
+                command: u8,
+                _: &[u8],
+                _: u8,
+            ) -> Result<Vec<u8>> {
+                match (group, command) {
+                    (1, 0x3c) => Ok(vec![1, 2, 3, 4, 5, 6, 0xff]),
+                    (0x16, 0x7c) => Ok(self.params.clone()),
+                    (0x17, 0x1c) => Ok(self.bounds.to_vec()),
+                    _ => anyhow::bail!("unimplemented in test"),
+                }
+            }
+        }
+        // EP801 with verified 20..85 Nm bounds
+        let id = crate::device::Identity {
+            slot: 13,
+            cargo: "01".into(),
+            dcas_version: "4.6.0.0".into(),
+            rx_version: "4.6.0.0".into(),
+        };
+        let mut ep801 = ModernMotor {
+            series: 0x35,
+            params: b"01\0\0\0\0\0".to_vec(),
+            bounds: [20, 85],
+        };
+        let snap = execute_settings(
+            &mut ep801,
+            &id,
+            &SettingsCommand::Read {
+                name: None,
+                output: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(snap["constraints"]["torque_minimum"], 20);
+        assert_eq!(snap["constraints"]["torque_maximum"], 85);
+        assert_eq!(snap["constraints"]["verified"], true);
+        assert_eq!(snap["constraints"]["trail"].as_array().unwrap().len(), 10);
+
+        // EP500 with unverified 20..60 Nm bounds
+        let mut ep500 = ModernMotor {
+            series: 0x37,
+            params: b"00\0\0\0\0\0".to_vec(),
+            bounds: [20, 60],
+        };
+        let snap500 = execute_settings(
+            &mut ep500,
+            &id,
+            &SettingsCommand::Read {
+                name: None,
+                output: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(snap500["constraints"]["torque_minimum"], 20);
+        assert_eq!(snap500["constraints"]["torque_maximum"], 60);
+        assert_eq!(snap500["constraints"]["verified"], false);
+        assert!(snap500["constraints"]["levels"].is_null());
+    }
+
+    #[test]
+    fn uppercase_setting_name_passes_preflight_and_dry_run_without_auth_mismatch() {
+        struct Ep800ReadOnly;
+        impl crate::device::UnitCommands for Ep800ReadOnly {
+            fn model_identity(&mut self, slot: u8) -> Result<Vec<u8>> {
+                Ok(vec![slot, 0x23, 0x00])
+            }
+            fn command(
+                &mut self,
+                _: u8,
+                group: u8,
+                command: u8,
+                params: &[u8],
+                _: u8,
+            ) -> Result<Vec<u8>> {
+                match (group, command) {
+                    (1, 0x3c) => Ok(vec![1, 2, 3, 4, 5, 6, 0xff]),
+                    (0x16, 0x7c) => Ok(b"00-CRG\0".to_vec()),
+                    (0x16, 0xac) => Ok(vec![params[0], 0]),
+                    (0x16, 0xb4) => Ok(vec![0xc4, 0x09, 0, 0xff]),
+                    (0x17, 0x14) => Ok(vec![params[0], 0xf4, 0x01]),
+                    _ => anyhow::bail!("unexpected {group:02x}/{command:02x}"),
+                }
+            }
+        }
+        let cmd = SettingsCommand::Set {
+            name: "DESTINATION".into(),
+            value: "1".into(),
+            backup: None,
+            dry_run: true,
+        };
+        validate_settings_preflight(
+            &cmd,
+            crate::settings::SettingsModel::Ep800Crg,
+            "010203040506",
+            false,
+        )
+        .unwrap();
+        assert!(write_requires_unit_auth(
+            &cmd,
+            crate::settings::SettingsModel::Ep800Crg,
+            false
+        ));
+        let id = crate::device::Identity {
+            slot: 13,
+            cargo: "00-CRG".into(),
+            dcas_version: "4.2.0.0".into(),
+            rx_version: "4.1.11.0".into(),
+        };
+        let dry = execute_settings(&mut Ep800ReadOnly, &id, &cmd, Some("010203040506")).unwrap();
+        assert_eq!(dry["setting"], "destination");
+        assert_eq!(dry["valid"], true);
     }
 }

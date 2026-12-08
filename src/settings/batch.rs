@@ -80,11 +80,13 @@ fn suffixed(prefix: &Path, suffix: &str) -> PathBuf {
     path.into()
 }
 
-#[derive(Clone, Copy)]
-enum Step<'a> {
+#[derive(Clone)]
+enum Step {
     Read,
     Region(u8),
-    Limit(&'a str, i64),
+    Limit(String, i64),
+    AssistPattern(u8),
+    LegacyAssistLevel,
     Other,
 }
 
@@ -94,6 +96,10 @@ enum Step<'a> {
 /// of the same change first when it fits both regions, so lowering a region
 /// together with its speed, and undoing a raise, succeed. The region-dependent
 /// part of the resulting sequence is checked before any write.
+///
+/// On legacy E8000/E7000 models, migrating from a preset assist pattern (2/3) to
+/// Custom (4) alongside `boost-level`/`trail-level` requires writing
+/// `assist-pattern = 4` before the assist level writes in the same write segment.
 fn execution_order(
     session: &mut dyn UnitCommands,
     slot: u8,
@@ -101,7 +107,7 @@ fn execution_order(
     restores: &[Option<ParsedRestore>],
     model: SettingsModel,
 ) -> Result<Vec<usize>> {
-    let plan_order = (0..operations.len()).collect();
+    let legacy_assist_presets = matches!(model, SettingsModel::E8000 | SettingsModel::E7000);
     let steps = operations
         .iter()
         .zip(restores)
@@ -114,93 +120,143 @@ fn execution_order(
                     (parsed.setting.as_str(), parsed.planned_value())
                 }
             };
-            let raw = || spec_for_model(name, model)?.raw_value(&value);
-            Ok(if name == "destination" {
-                Step::Region(raw()? as u8)
-            } else if is_destination_limit(name) {
-                Step::Limit(name, raw()?)
+            let spec = spec_for_model(name, model)?;
+            let canonical = spec.name.as_str();
+            Ok(if canonical == "destination" {
+                Step::Region(spec.raw_value(&value)? as u8)
+            } else if is_destination_limit(canonical) {
+                let raw = spec.raw_value(&value)?;
+                Step::Limit(spec.name, raw)
+            } else if legacy_assist_presets && canonical == "assist-pattern" {
+                Step::AssistPattern(spec.raw_value(&value)? as u8)
+            } else if legacy_assist_presets && matches!(canonical, "boost-level" | "trail-level") {
+                Step::LegacyAssistLevel
             } else {
                 Step::Other
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if !steps.iter().any(|step| matches!(step, Step::Region(_))) {
-        return Ok(plan_order);
-    }
-    // An unset EP800 destination is unreadable; each write's own check decides.
-    let Ok(mut region) = effective_destination(session, slot, model) else {
-        return Ok(plan_order);
-    };
-    let mut limits: BTreeMap<String, i64> = destination_limits(session, slot, model)
-        .context("batch preflight failed; no batch writes sent")?
-        .into_iter()
-        .collect();
-    let mut order = Vec::with_capacity(steps.len());
-    let mut moved = vec![false; steps.len()];
-    for i in 0..steps.len() {
-        if moved[i] {
-            continue;
-        }
-        let mut run = vec![];
-        let mut kept: Vec<(&str, i64)> = vec![];
-        if let Step::Region(next) = steps[i] {
-            // Never move a write past a read, another region change, or an
-            // earlier write of the same setting that stays in place.
-            for (j, step) in steps.iter().enumerate().skip(i + 1) {
-                match *step {
-                    Step::Read | Step::Region(_) => break,
-                    Step::Limit(name, n)
-                        if !kept.iter().any(|&(k, _)| k == name)
-                            && validate_destination_limit(model, name, n, region).is_ok()
-                            && validate_destination_limit(model, name, n, next).is_ok() =>
-                    {
-                        run.push(j);
-                        moved[j] = true;
+
+    let mut order = if steps.iter().any(|step| matches!(step, Step::Region(_))) {
+        // An unset EP800 destination is unreadable; each write's own check decides.
+        if let Ok(mut region) = effective_destination(session, slot, model) {
+            let mut limits: BTreeMap<String, i64> = destination_limits(session, slot, model)
+                .context("batch preflight failed; no batch writes sent")?
+                .into_iter()
+                .collect();
+            let mut ordered = Vec::with_capacity(steps.len());
+            let mut moved = vec![false; steps.len()];
+            for i in 0..steps.len() {
+                if moved[i] {
+                    continue;
+                }
+                let mut run = vec![];
+                let mut kept: Vec<(&str, i64)> = vec![];
+                if let Step::Region(next) = steps[i] {
+                    // Never move a write past a read, another region change, or an
+                    // earlier write of the same setting that stays in place.
+                    for (j, step) in steps.iter().enumerate().skip(i + 1) {
+                        match step {
+                            Step::Read | Step::Region(_) => break,
+                            Step::Limit(name, n)
+                                if !kept.iter().any(|&(k, _)| k == name.as_str())
+                                    && validate_destination_limit(model, name, *n, region)
+                                        .is_ok()
+                                    && validate_destination_limit(model, name, *n, next)
+                                        .is_ok() =>
+                            {
+                                run.push(j);
+                                moved[j] = true;
+                            }
+                            Step::Limit(name, n) => kept.push((name.as_str(), *n)),
+                            Step::AssistPattern(_) | Step::LegacyAssistLevel | Step::Other => {}
+                        }
                     }
-                    Step::Limit(name, n) => kept.push((name, n)),
-                    Step::Other => {}
+                }
+                run.push(i);
+                for k in run {
+                    let checked = match &steps[k] {
+                        Step::Region(next) => {
+                            let next = *next;
+                            let from = std::mem::replace(&mut region, next);
+                            limits.iter().try_for_each(|(name, &n)| {
+                                validate_destination_limit(model, name, n, next).with_context(|| {
+                                    // Neither order works when the planned value does
+                                    // not fit the current destination either.
+                                    let stuck = kept
+                                        .iter()
+                                        .find(|&&(k, _)| k == name.as_str())
+                                        .and_then(|&(_, p)| {
+                                            validate_destination_limit(model, name, p, from).err()
+                                        });
+                                    match stuck {
+                                        Some(e) => format!(
+                                            "change {name} before destination {next}; the planned {name} is outside destination {from} too ({e}), so first save one both destinations permit"
+                                        ),
+                                        None => format!("change {name} before destination {next}"),
+                                    }
+                                })
+                            })
+                        }
+                        Step::Limit(name, n) => {
+                            limits.insert(name.clone(), *n);
+                            validate_destination_limit(model, name, *n, region)
+                        }
+                        Step::Read
+                        | Step::AssistPattern(_)
+                        | Step::LegacyAssistLevel
+                        | Step::Other => Ok(()),
+                    };
+                    checked.with_context(|| {
+                        format!(
+                            "batch operation {} preflight failed; no batch writes sent",
+                            k + 1
+                        )
+                    })?;
+                    ordered.push(k);
                 }
             }
+            ordered
+        } else {
+            (0..operations.len()).collect()
         }
-        run.push(i);
-        for k in run {
-            let checked = match steps[k] {
-                Step::Region(next) => {
-                    let from = std::mem::replace(&mut region, next);
-                    limits.iter().try_for_each(|(name, &n)| {
-                        validate_destination_limit(model, name, n, next).with_context(|| {
-                            // Neither order works when the planned value does
-                            // not fit the current destination either.
-                            let stuck = kept
-                                .iter()
-                                .find(|&&(k, _)| k == name.as_str())
-                                .and_then(|&(_, p)| {
-                                    validate_destination_limit(model, name, p, from).err()
-                                });
-                            match stuck {
-                                Some(e) => format!(
-                                    "change {name} before destination {next}; the planned {name} is outside destination {from} too ({e}), so first save one both destinations permit"
-                                ),
-                                None => format!("change {name} before destination {next}"),
-                            }
-                        })
-                    })
+    } else {
+        (0..operations.len()).collect()
+    };
+
+    if legacy_assist_presets
+        && steps.iter().any(|s| matches!(s, Step::AssistPattern(4)))
+        && steps.iter().any(|s| matches!(s, Step::LegacyAssistLevel))
+    {
+        // Within each write segment (bounded by Read or a non-custom assist-pattern),
+        // ensure `assist-pattern = 4` runs before any `boost-level` / `trail-level`.
+        let mut seg_start = 0;
+        while seg_start < order.len() {
+            let mut seg_end = seg_start;
+            while seg_end < order.len()
+                && !matches!(steps[order[seg_end]], Step::Read)
+                && !matches!(steps[order[seg_end]], Step::AssistPattern(v) if v != 4)
+            {
+                seg_end += 1;
+            }
+            if let Some(first_level_rel) = (seg_start..seg_end)
+                .find(|&pos| matches!(steps[order[pos]], Step::LegacyAssistLevel))
+            {
+                if let Some(custom_pos) = ((first_level_rel + 1)..seg_end)
+                    .find(|&pos| matches!(steps[order[pos]], Step::AssistPattern(4)))
+                {
+                    let custom_idx = order.remove(custom_pos);
+                    order.insert(first_level_rel, custom_idx);
                 }
-                Step::Limit(name, n) => {
-                    limits.insert(name.into(), n);
-                    validate_destination_limit(model, name, n, region)
-                }
-                Step::Read | Step::Other => Ok(()),
+            }
+            seg_start = if seg_end < order.len() {
+                seg_end + 1
+            } else {
+                seg_end
             };
-            checked.with_context(|| {
-                format!(
-                    "batch operation {} preflight failed; no batch writes sent",
-                    k + 1
-                )
-            })?;
-            order.push(k);
         }
     }
+
     Ok(order)
 }
 
@@ -210,7 +266,7 @@ fn redacted_operations(operations: &[Operation]) -> Value {
     operations
         .iter()
         .map(|op| match op {
-            Operation::Set { name, .. } if name == "bluetooth-passkey" => {
+            Operation::Set { name, .. } if name.eq_ignore_ascii_case("bluetooth-passkey") => {
                 json!({"op":"set","name":name,"value":"[redacted]"})
             }
             op => json!(op),
@@ -220,8 +276,16 @@ fn redacted_operations(operations: &[Operation]) -> Value {
 
 fn redacted_receipt(value: &Value) -> Value {
     let mut value = value.clone();
-    if value["setting"] == "bluetooth-passkey" {
-        value["after"] = json!("[redacted]");
+    if value["setting"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case("bluetooth-passkey"))
+    {
+        if value.get("before").is_some() {
+            value["before"] = json!("[redacted]");
+        }
+        if value.get("after").is_some() {
+            value["after"] = json!("[redacted]");
+        }
     }
     value
 }
@@ -364,9 +428,10 @@ pub fn run_bound(
         })();
         match result {
             Ok(value) => {
+                let safe_value = redacted_receipt(&value);
                 record(
                     &mut journal,
-                    json!({"stage":"completed","operation":index + 1,"result":redacted_receipt(&value)}),
+                    json!({"stage":"completed","operation":index + 1,"result":&safe_value}),
                 )
                 .with_context(|| {
                     format!(
@@ -375,7 +440,7 @@ pub fn run_bound(
                         backup.display()
                     )
                 })?;
-                completed.push((index, value));
+                completed.push((index, safe_value));
             }
             Err(error) => {
                 let failure = json!({"stage":"failed","operation":index + 1,"completed":completed.len(),"error":format!("{error:#}"),"backup":backup});

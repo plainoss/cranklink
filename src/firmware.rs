@@ -50,164 +50,7 @@ pub enum VerificationTier {
     ProtocolVerified,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MotorFlashProfile {
-    pub family_name: &'static str,
-    pub live_series: u8,
-    pub live_unit: u8,
-    pub fw_series: u8,
-    pub fw_unit: u8,
-    pub dcas_kind: FirmwareKind,
-    pub allowed_boards: &'static [u8],
-    pub min_dcas_bootloader: Version,
-    pub verification_tier: VerificationTier,
-}
-
-pub const MOTOR_FLASH_PROFILES: &[MotorFlashProfile] = &[
-    MotorFlashProfile {
-        family_name: "DU-EP800",
-        live_series: 0x23,
-        live_unit: 0x00,
-        fw_series: 0x23,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::HardwareVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E6100",
-        live_series: 0x20,
-        live_unit: 0x00,
-        fw_series: 0x20,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E7000",
-        live_series: 0x21,
-        live_unit: 0x00,
-        fw_series: 0x20,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E5000",
-        live_series: 0x22,
-        live_unit: 0x00,
-        fw_series: 0x22,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-EP600",
-        live_series: 0x30,
-        live_unit: 0x00,
-        fw_series: 0x30,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-EP801",
-        live_series: 0x35,
-        live_unit: 0x00,
-        fw_series: 0x30,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-EP500",
-        live_series: 0x37,
-        live_unit: 0x00,
-        fw_series: 0x37,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E5100",
-        live_series: 0x38,
-        live_unit: 0x00,
-        fw_series: 0x38,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::DcasX,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([5, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E8000",
-        live_series: 0x12,
-        live_unit: 0x00,
-        fw_series: 0x12,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::Dcas2i,
-        allowed_boards: &[1, 2],
-        min_dcas_bootloader: Version([4, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E6002",
-        live_series: 0x15,
-        live_unit: 0x00,
-        fw_series: 0x15,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::Dcas2i,
-        allowed_boards: &[1, 2],
-        min_dcas_bootloader: Version([4, 0, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E6001",
-        live_series: 0x0a,
-        live_unit: 0x00,
-        fw_series: 0x0c,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::Dcas2,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([3, 2, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E6001",
-        live_series: 0x0c,
-        live_unit: 0x00,
-        fw_series: 0x0c,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::Dcas2,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([3, 2, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-    MotorFlashProfile {
-        family_name: "DU-E6000",
-        live_series: 0x08,
-        live_unit: 0x00,
-        fw_series: 0x08,
-        fw_unit: 0x00,
-        dcas_kind: FirmwareKind::Dcas2,
-        allowed_boards: &[1],
-        min_dcas_bootloader: Version([3, 2, 0, 0]),
-        verification_tier: VerificationTier::ProtocolVerified,
-    },
-];
+pub use crate::registry::{MotorFlashProfile, MOTOR_FLASH_PROFILES};
 
 pub fn find_motor_profile(
     live_series: u8,
@@ -334,15 +177,16 @@ impl Firmware {
                     u32::from_le_bytes(data[0xc6..0xca].try_into().unwrap()) as usize,
                 )
             } else {
-                // The recovered Renesas header pattern is deliberately narrow. Unknown
+                // The Renesas header pattern is deliberately narrow. Unknown
                 // containers cannot become writable solely because their filename matches.
                 const PATTERN: &[u8] = b"?0??0?00??????????0?0???????????";
-                let hex = hex_string(&data[..15]);
+                let hex = hex_string(&data[..16]);
                 ensure!(
-                    PATTERN
-                        .iter()
-                        .zip(hex.as_bytes())
-                        .all(|(a, b)| *a == b'?' || a == b),
+                    hex.len() == PATTERN.len()
+                        && PATTERN
+                            .iter()
+                            .zip(hex.as_bytes())
+                            .all(|(a, b)| *a == b'?' || a == b),
                     "unrecognized firmware header"
                 );
                 (
@@ -522,7 +366,7 @@ impl Firmware {
         );
         ensure!(
             actual == self.metadata.compatibility_version || actual == companion.metadata.version,
-            "D firmware requires RX {} (or companion {}), found {actual}",
+            "D firmware requires RX {} (or companion {}), found {actual}; when upgrading both D and M together, use `firmware flash wired-pair`",
             self.metadata.compatibility_version,
             companion.metadata.version
         );
@@ -1018,9 +862,27 @@ mod tests {
         assert!(d
             .validate_companion_version_for_pair(&m, Version([4, 1, 11, 0]))
             .is_ok());
-        assert!(d
+        let err = d
             .validate_companion_version_for_pair(&m, Version([4, 0, 0, 0]))
-            .is_err());
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("firmware flash wired-pair"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn renesas_header_matches_full_16_byte_32_char_pattern() {
+        let valid = image(FirmwareKind::Renesas);
+        let parsed = Firmware::from_bytes(&valid).unwrap();
+        assert_eq!(parsed.metadata.kind, FirmwareKind::Renesas);
+        assert_eq!(parsed.metadata.series, 0x23);
+        assert_eq!(parsed.metadata.unit, 0x00);
+
+        // Corrupt nibble in byte 9 (char 18, must be '0') -> rejected.
+        let mut bad = valid.clone();
+        bad[9] = 0x10;
+        assert!(Firmware::from_bytes(&bad).is_err());
     }
 
     #[test]

@@ -2,6 +2,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::fs::{read, File, OpenOptions};
 
+/// Check whether a path exists in native storage (or virtual browser storage on wasm32).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn exists(path: impl AsRef<std::path::Path>) -> std::io::Result<bool> {
+    path.as_ref().try_exists()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_bounded(
     path: impl AsRef<std::path::Path>,
@@ -62,6 +68,22 @@ mod browser {
     }
     pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         call("fs.read", json!({"path":path_string(path)?}))
+    }
+    /// Check virtual file existence without transferring file contents (`max_bytes: 0`).
+    pub fn exists(path: impl AsRef<Path>) -> io::Result<bool> {
+        match call("fs.read", json!({"path":path_string(path)?,"max_bytes":0})) {
+            Ok(_) => Ok(true),
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("File exceeds size limit") {
+                    Ok(true)
+                } else if message.contains("File not found") {
+                    Ok(false)
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
     pub fn read_bounded(path: impl AsRef<Path>, max_bytes: usize) -> io::Result<Vec<u8>> {
         let data = call(
@@ -196,7 +218,7 @@ mod browser {
     }
 }
 #[cfg(target_arch = "wasm32")]
-pub use browser::{read, read_bounded, File, OpenOptions};
+pub use browser::{exists, read, read_bounded, File, OpenOptions};
 
 #[cfg(test)]
 mod tests {

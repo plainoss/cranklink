@@ -20,7 +20,7 @@ pub struct MotorSupport {
 /// Match exact known seven-byte product attributes, including their padding.
 pub fn for_motor_params(series: u8, unit: u8, params: &[u8]) -> Result<MotorSupport> {
     ensure!(unit == 0, "unsupported motor identity");
-    if matches!(series, 0x08 | 0x0a) {
+    if !crate::registry::has_product_params(series) {
         ensure!(params.is_empty(), "invalid motor product attributes");
         return Ok(MotorSupport {
             auth: AuthProtocol::NotRequired,
@@ -32,6 +32,19 @@ pub fn for_motor_params(series: u8, unit: u8, params: &[u8]) -> Result<MotorSupp
         });
     }
     ensure!(params.len() == 7, "invalid motor product attributes");
+    if series == 0x22 {
+        ensure!(
+            matches!(
+                params,
+                [0x00, 0, 0, 0, 0, 0, 0] | [0x08, 0..=2, 0, 0, 0, 0, 0]
+            ),
+            "settings/authentication is unsupported for this motor identity"
+        );
+        return Ok(MotorSupport {
+            auth: AuthProtocol::Legacy,
+            settings: None,
+        });
+    }
     let (auth, settings) = match (series, params) {
         (0x23, b"00\0\0\0\0\0" | b"00-CRG\0") => (AuthProtocol::Legacy, SettingsModel::Ep800Crg),
         (0x30, b"00\0\0\0\0\0" | b"00-CRG\0") => (AuthProtocol::Modern, SettingsModel::Ep600),
@@ -61,7 +74,7 @@ pub fn read_params(
     slot: u8,
     series: u8,
 ) -> Result<Vec<u8>> {
-    if matches!(series, 0x08 | 0x0a) {
+    if !crate::registry::has_product_params(series) {
         return Ok(Vec::new());
     }
     session.command(slot, 0x16, 0x7c, &[0], 0x7e)
@@ -295,6 +308,28 @@ mod tests {
         ] {
             assert!(for_motor_params(series, unit, params).is_err());
         }
+    }
+
+    #[test]
+    fn du_e5000_variants_have_no_named_settings_and_succeed_in_for_motor_params() {
+        for params in [
+            [0x00, 0, 0, 0, 0, 0, 0],
+            [0x08, 0, 0, 0, 0, 0, 0],
+            [0x08, 1, 0, 0, 0, 0, 0],
+            [0x08, 2, 0, 0, 0, 0, 0],
+        ] {
+            let support = for_motor_params(0x22, 0, &params).unwrap();
+            assert_eq!(support.auth, AuthProtocol::Legacy);
+            assert_eq!(support.settings, None);
+            let err = settings_for_motor(0x22, 0, &params, "4.5.0.0").unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("named settings are not implemented"),
+                "{err}"
+            );
+        }
+        assert!(for_motor_params(0x22, 0, &[0x08, 3, 0, 0, 0, 0, 0]).is_err());
+        assert!(for_motor_params(0x22, 2, &[0x00; 7]).is_err());
     }
 
     #[test]

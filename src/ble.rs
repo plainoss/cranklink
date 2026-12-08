@@ -207,11 +207,11 @@ impl SystemDetection {
     fn from_metadata(metadata: &[u8]) -> Self {
         let series = metadata.get(1).copied();
         let (system, reason) = match series {
-            Some(0x12 | 0x20 | 0x21 | 0x22 | 0x23 | 0x30 | 0x35 | 0x37 | 0x38) => (
+            Some(s) if crate::registry::is_steps_master_series(s) => (
                 "steps",
                 "The bus master identifies a STEPS drive-unit family.",
             ),
-            Some(0x10 | 0x11 | 0x25) => (
+            Some(s) if crate::registry::is_shifting_only_master_series(s) => (
                 "shifting-only",
                 "The bus master identifies a Di2 power-unit family.",
             ),
@@ -226,6 +226,13 @@ impl SystemDetection {
             reason,
             service_started: false,
         }
+    }
+
+    /// Preferred BLE gateway routing policy for the detected bus-master series.
+    pub fn preferred_routing(&self) -> crate::registry::BleGatewayRouting {
+        self.master_series
+            .map(crate::registry::gateway_routing_for_series)
+            .unwrap_or(crate::registry::BleGatewayRouting::MasterSupported)
     }
 }
 
@@ -966,13 +973,16 @@ impl BleSession {
         };
         if self.master_routing {
             if let Some(receipt) = &receipt {
-                ensure!(
-                    receipt.value.len() >= 7
-                        && receipt.value[4] == 0
-                        && receipt.value[5..7] == [0xff, 0xff],
-                    "BLE component did not confirm PC owner zero; privileged routing is unverified (slot {slot}, receipt {}); reconnect before another command",
-                    hex::encode(&receipt.value)
-                );
+                if !(receipt.value.len() >= 7
+                    && receipt.value[4] == 0
+                    && receipt.value[5..7] == [0xff, 0xff])
+                {
+                    self.poison();
+                    bail!(
+                        "BLE component did not confirm PC owner zero; privileged routing is unverified (slot {slot}, receipt {}); reconnect before another command",
+                        hex::encode(&receipt.value)
+                    );
+                }
             }
         }
         if !self.master_routing && slot != 0 {
@@ -1002,7 +1012,7 @@ impl BleSession {
         }
         let cargo = crate::motor_support::read_params(self, slot, unit.model_series)?;
         ensure!(
-            matches!(unit.model_series, 0x08 | 0x0a) || cargo.len() >= 7,
+            !crate::registry::has_product_params(unit.model_series) || cargo.len() >= 7,
             "truncated BLE motor attribute reply"
         );
         let d = self.command(slot, 1, 0x2c, &[0], 0x2e)?;
@@ -1983,12 +1993,8 @@ pub(crate) mod tests {
         for metadata in [
             vec![1, 0, 1],
             vec![1, 0xff, 1],
-            vec![1, 0x08, 1],
-            vec![1, 0x0a, 1],
             vec![1, 0x0b, 1],
-            vec![1, 0x0c, 1],
             vec![1, 0x0d, 1],
-            vec![1, 0x15, 1],
         ] {
             let (mut session, state) = mock();
             state.borrow_mut().master_info = Some(metadata);
@@ -1997,6 +2003,16 @@ pub(crate) mod tests {
             assert!(session.detected_master_series.is_none());
             assert!(!session.gateway_mode);
             session.set_master_routing(true).unwrap();
+        }
+        // Older STEPS series (E6000, E6001, E6002) classify as "steps".
+        for series in [0x08u8, 0x0a, 0x0c, 0x15] {
+            let (mut session, state) = mock();
+            state.borrow_mut().master_info = Some(vec![1, series, 1]);
+            session.authenticate().unwrap();
+            let detected = session.detect_system().unwrap();
+            assert_eq!(detected.system, "steps", "series 0x{series:02x}");
+            assert_eq!(detected.master_series, Some(series));
+            assert!(!session.gateway_mode);
         }
     }
 
@@ -2084,11 +2100,12 @@ pub(crate) mod tests {
             (0x35, &b"01-CRG\0"[..], true),
             (0x37, &b"00\0\0\0\0\0"[..], true),
         ] {
-            for firmware in [match series {
+            let firmware = match series {
                 0x30 => vec![0x44, 1, 0],
                 0x35 => vec![0x46, 0, 1],
                 _ => vec![0x47, 99, 0],
-            }] {
+            };
+            {
                 let (mut session, state) = mock();
                 {
                     let mut s = state.borrow_mut();
@@ -2719,9 +2736,14 @@ pub(crate) mod tests {
                 && b[1] == 0x16
                 && matches!(b[2], 0xd8 | 0xe0 | 0xa8 | 0xb0))
         );
-        session.stop().unwrap();
-        assert!(!state.borrow().master_mode);
-        assert!(!session.master_routing_active);
+        assert!(session.poisoned);
+        assert!(session.pause_settings_command().is_err());
+        assert!(session.resume_settings_command(true).is_err());
+        let writes_before = state.borrow().writes.len();
+        assert!(session.stop().is_err());
+        assert_eq!(state.borrow().writes.len(), writes_before);
+        session.close().unwrap();
+        assert!(state.borrow().closed);
     }
     #[test]
     fn master_routing_can_address_a_motor_reusing_the_old_gateway_slot() {
