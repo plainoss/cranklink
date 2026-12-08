@@ -503,3 +503,133 @@ fn a_unit_that_takes_over_the_slot_gets_no_backup_and_no_set() {
     assert!(suffixed(&files.prefix(), ".001.backup.json").exists());
     assert!(!suffixed(&files.prefix(), ".002.backup.json").exists());
 }
+
+#[test]
+fn batch_redacts_bluetooth_passkey_in_both_journal_and_stdout_receipts() {
+    struct PasskeyUnit {
+        passkey: Vec<u8>,
+    }
+    impl UnitCommands for PasskeyUnit {
+        fn command(
+            &mut self,
+            _: u8,
+            group: u8,
+            command: u8,
+            params: &[u8],
+            _: u8,
+        ) -> Result<Vec<u8>> {
+            match (group, command) {
+                (1, 0x3c) => Ok(vec![1, 2, 3, 4, 5, 6]),
+                (0x40, 0x0c) => Ok(self.passkey.clone()),
+                (0x40, 0x08) => {
+                    self.passkey = params.to_vec();
+                    Ok(vec![])
+                }
+                _ => anyhow::bail!("unexpected {group:02x}/{command:02x}"),
+            }
+        }
+    }
+    let files = Files::new();
+    let mut unit = PasskeyUnit {
+        passkey: b"112233".to_vec(),
+    };
+    let ops = operations(json!([
+        {"op":"set","name":"BLUETOOTH-PASSKEY","value":"482913"}
+    ]));
+    let report = run(
+        &mut unit,
+        2,
+        &ops,
+        &files.prefix(),
+        SettingsModel::Component("EW-EN100"),
+    )
+    .unwrap();
+    let stdout_json = serde_json::to_string(&report).unwrap();
+    assert!(!stdout_json.contains("112233"), "{stdout_json}");
+    assert!(!stdout_json.contains("482913"), "{stdout_json}");
+    assert_eq!(report["results"][0]["before"], "[redacted]");
+    assert_eq!(report["results"][0]["after"], "[redacted]");
+
+    let journal = std::fs::read_to_string(suffixed(&files.prefix(), ".journal.jsonl")).unwrap();
+    assert!(!journal.contains("112233"), "{journal}");
+    assert!(!journal.contains("482913"), "{journal}");
+}
+
+#[test]
+fn batch_enforces_legacy_assist_preset_ordering_before_boost_and_trail() {
+    struct E8000Assist {
+        pattern: u8,
+        boost_ratio: u16,
+        trail_ratio: u16,
+        write_order: Vec<&'static str>,
+    }
+    impl UnitCommands for E8000Assist {
+        fn command(
+            &mut self,
+            _: u8,
+            group: u8,
+            command: u8,
+            params: &[u8],
+            _: u8,
+        ) -> Result<Vec<u8>> {
+            match (group, command) {
+                (1, 0x3c) => Ok(vec![1, 2, 3, 4, 5, 6, 0xff]),
+                (0x16, 0x84) => Ok(vec![self.pattern]),
+                (0x16, 0x80) => {
+                    self.pattern = params[0];
+                    self.write_order.push("assist-pattern");
+                    Ok(vec![])
+                }
+                (0x16, 0x9c) => {
+                    let ratio = if params[0] == 3 {
+                        self.boost_ratio
+                    } else {
+                        self.trail_ratio
+                    };
+                    let [lo, hi] = ratio.to_le_bytes();
+                    Ok(vec![params[0], lo, hi, 70, 0xf4, 0x01])
+                }
+                (0x16, 0x98) => {
+                    // Simulate E8000 firmware requiring Custom (4) before writing boost/trail levels.
+                    anyhow::ensure!(
+                        self.pattern == 4,
+                        "assist-pattern must be Custom (4) before changing boost/trail"
+                    );
+                    let ratio = u16::from_le_bytes([params[1], params[2]]);
+                    if params[0] == 3 {
+                        self.boost_ratio = ratio;
+                        self.write_order.push("boost-level");
+                    } else {
+                        self.trail_ratio = ratio;
+                        self.write_order.push("trail-level");
+                    }
+                    Ok(vec![])
+                }
+                _ => anyhow::bail!("unexpected {group:02x}/{command:02x}"),
+            }
+        }
+    }
+
+    let files = Files::new();
+    let mut motor = E8000Assist {
+        pattern: 2, // Dynamic preset
+        boost_ratio: 150,
+        trail_ratio: 70,
+        write_order: Vec::new(),
+    };
+    // Boost & trail listed BEFORE assist-pattern = 4; batch planner must promote assist-pattern = 4 first.
+    let ops = operations(json!([
+        {"op":"set","name":"boost-level","value":2},
+        {"op":"set","name":"trail-level","value":1},
+        {"op":"set","name":"assist-pattern","value":4}
+    ]));
+    let report = run(&mut motor, 13, &ops, &files.prefix(), SettingsModel::E8000).unwrap();
+    assert_eq!(
+        motor.write_order,
+        vec!["assist-pattern", "boost-level", "trail-level"]
+    );
+    // Results stay in original plan order even though execution promoted assist-pattern = 4.
+    assert_eq!(report["results"][0]["setting"], "boost-level");
+    assert_eq!(report["results"][1]["setting"], "trail-level");
+    assert_eq!(report["results"][2]["setting"], "assist-pattern");
+}

@@ -342,7 +342,7 @@ impl<T: Transfers> FtdiPort<T> {
     }
     fn poison(&mut self, error: io::Error, uncertain: bool) -> io::Error {
         let reason = if uncertain {
-            format!("USB write outcome uncertain: {error}; session stopped; reconcile motor before another command")
+            format!("USB write outcome may be uncertain: {error}; session stopped; reconcile motor before another command")
         } else {
             format!("USB receive failed: {error}; session stopped")
         };
@@ -640,5 +640,23 @@ mod tests {
         sender.send(Ok(None)).unwrap();
         until(|| cancels.load(Ordering::SeqCst) == 1);
         assert_eq!(polls.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn uncertain_usb_write_error_uses_standardized_wording() {
+        struct FailWrite;
+        impl Transfers for FailWrite {
+            fn send(&mut self, _: &[u8], _: Duration) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "write timed out"))
+            }
+            fn receive(&mut self, _: Duration) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+        let mut port = FtdiPort::new(FailWrite);
+        let err = port.write(b"\x01\x02").unwrap_err();
+        assert!(
+            err.to_string().contains("outcome may be uncertain"),
+            "{err}"
+        );
     }
 }

@@ -9,6 +9,7 @@ import { OptionSelect } from "../ui/OptionSelect.tsx";
 import type { EnrichedSetting, InstrumentState } from "../../types.ts";
 import { matchesQuery, useSearchQuery, useSetting } from "./SettingRow.tsx";
 import { offeredChoices, settingDisplayRange, settingDisplayUnit } from "../../domain/settingFormat.ts";
+import { resolveModernTorqueMode } from "../../domain/schema.ts";
 
 interface AllSettingsListProps {
   state: InstrumentState;
@@ -40,7 +41,7 @@ export function AllSettingsList({ state, names, title, description, "data-testid
       <Card.Content>
         <ul className="flex flex-col divide-y divide-separator">
           {visible.map((name) => (
-            <SettingListItem key={name} name={name} bluetooth={state.transport === "ble"} />
+            <SettingListItem key={name} name={name} state={state} />
           ))}
         </ul>
       </Card.Content>
@@ -55,9 +56,13 @@ export function allSettingNames(state: InstrumentState): string[] {
   return [...names];
 }
 
-function SettingListItem({ name, bluetooth }: { name: string; bluetooth: boolean }) {
+function SettingListItem({ name, state }: { name: string; state: InstrumentState }) {
   const setting = useSetting(name);
   const descriptionId = useId();
+  const torqueMatch = name.match(/^profile[12]\.(eco|trail|boost)\.torque(?:-oem)?$/);
+  const torque = torqueMatch
+    ? resolveModernTorqueMode(state.identity?.modelSlug, torqueMatch[1] as "eco" | "trail" | "boost", state.torqueBounds, state.liveValues)
+    : null;
   return (
     <li
       className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_14rem] items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-5"
@@ -86,21 +91,33 @@ function SettingListItem({ name, bluetooth }: { name: string; bluetooth: boolean
             </>
           )}
         </p>
+        {torque?.kind === "disabled" && (
+          <p className="text-xs text-amber-800 mt-1" data-testid={`torque-disabled-${name}`}>{torque.reason}</p>
+        )}
       </div>
       {setting.isReadOnly ? (
         <Chip variant="soft" size="sm" data-testid={`readonly-${name}`} className="justify-self-start sm:justify-self-end">Read only</Chip>
-      ) : !setting.unavailable && setting.spec ? <GenericEditor spec={setting.spec} bluetooth={bluetooth} descriptionId={setting.spec.description ? descriptionId : undefined} /> : null}
+      ) : torque?.kind === "disabled" ? (
+        <Chip variant="soft" size="sm" color="warning" className="justify-self-start sm:justify-self-end">Unverified bounds</Chip>
+      ) : !setting.unavailable && setting.spec ? (
+        <GenericEditor
+          spec={setting.spec}
+          bluetooth={state.transport === "ble"}
+          discreteChoices={torque?.kind === "levels" ? torque.levels : undefined}
+          descriptionId={setting.spec.description ? descriptionId : undefined}
+        />
+      ) : null}
     </li>
   );
 }
 
-function GenericEditor({ spec, bluetooth, descriptionId }: { spec: EnrichedSetting; bluetooth: boolean; descriptionId?: string }) {
+function GenericEditor({ spec, bluetooth, discreteChoices, descriptionId }: { spec: EnrichedSetting; bluetooth: boolean; discreteChoices?: number[]; descriptionId?: string }) {
   const setting = useSetting(spec.name);
   const current = setting.value === null || setting.value === undefined ? "" : String(setting.value);
   const [draft, setDraft] = useState(current);
   useEffect(() => setDraft(current), [current]);
 
-  const allChoices = spec.choices.length ? spec.choices : Object.keys(spec.choiceLabels ?? {}).map(Number);
+  const allChoices = discreteChoices ?? (spec.choices.length ? spec.choices : Object.keys(spec.choiceLabels ?? {}).map(Number));
   const choices = offeredChoices(spec.name, allChoices, current === "" ? null : Number(current), bluetooth);
   if (choices.length) {
     const selectedChoice = choices.some((choice) => String(choice) === current) ? current : null;

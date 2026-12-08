@@ -68,7 +68,7 @@ Switch A/B values are wire channels: 0 front up, 1 front down, 2 rear up, 3 rear
 | `switch-c-function`, `switch-s-function` | 0..3 shifting, 4 display screen/left, 5 display mode/right; 11-speed levers add 10..13 D-Fly and 15 disabled, STEPS switches add 6/7 assist |
 | `wireless-mode` | 1 ANT+ only, 2 Bluetooth only, 3 Bluetooth and ANT+; 0 (radio off) is shown but never offered. ANT+ only cannot be set or restored over Bluetooth, since it would end the session |
 | `bluetooth-passkey` | Six digits; 000000 and 999999 are refused as new values. A change's backup keeps the previous passkey, never the new one |
-| `display-time` | Minutes from midnight. The write is confirmed even if the clock ticks over a minute; clock backups are never restored |
+| `display-time` | 0..1439 (minutes from midnight, e.g. 1045 = 17:25). The write is confirmed even if the clock ticks over a minute; clock backups are never restored |
 | `multi-shift-speed` (rear) | 0 off, 1 very slow, 2 slow, 3 normal, 4 fast, 5 very fast, 6 super fast |
 | `synchro-shift-interval` (front) | 0 normal, 1 slow, 2 very slow |
 | `display-language` | 0 English, 1 French, 2 German, 3 Dutch, 4 Italian, 5 Spanish |
@@ -76,9 +76,6 @@ Switch A/B values are wire channels: 0 front up, 1 front down, 2 rear up, 3 rear
 | `display-distance-unit` | 0 kilometres, 1 miles |
 | `display-backlight` | 0 off, 1 on, 2 manual |
 | `display-brightness` | 20, 40, 60, 80 or 100 percent |
-| `display-time` | 0..1439 (minutes from midnight, e.g. 1045 = 17:25) |
-| `wireless-mode` | 0 BLE and ANT+, 1 ANT+ only |
-| `bluetooth-passkey` | 6-digit numeric PIN (e.g. "123456", rejects 000000 and 999999) |
 
 ```sh
 cranklink settings schema --model ST-6870-L
@@ -152,7 +149,8 @@ Fields flagged `oem` (factory limits) require drive-unit authentication. A `set`
 | E8000, E8080 | Legacy from D4.7.0, none earlier |
 | E7000, E6100, E6110, E6180 | Legacy from D4.4.0, none earlier |
 | E6100-CRG, E6180-TRK | Legacy |
-| E6000 family | None before D3.4.0; protected writes blocked on later firmware |
+| E6002, E6012 | Legacy from D3.4.0, none earlier |
+| E6000, E6001, E6010, E6050 | None |
 
 Only EP800-CRG settings are validated on hardware. Other families have protocol-test coverage; firmware execution is limited to the exact profiles and operations listed in [simulator coverage](firmware-simulator.md).
 

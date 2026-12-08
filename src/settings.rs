@@ -76,8 +76,11 @@ impl SettingsModel {
             Self::Component(name) => name,
         }
     }
-    fn modern(self) -> bool {
+    pub fn is_modern(self) -> bool {
         matches!(self, Self::Ep600 | Self::Ep801 | Self::Ep500)
+    }
+    fn modern(self) -> bool {
+        self.is_modern()
     }
 
     /// Resolve offline motor aliases or an exact catalogued component name.
@@ -988,7 +991,7 @@ fn spec(name: &str) -> Result<SettingSpec> {
 fn spec_for_model(name: &str, model: SettingsModel) -> Result<SettingSpec> {
     schema_for_model(model)
         .into_iter()
-        .find(|s| s.name == name)
+        .find(|s| s.name.eq_ignore_ascii_case(name))
         .with_context(|| {
             format!(
                 "setting {name} is unsupported for {}; use model settings schema",
@@ -1520,7 +1523,7 @@ pub fn dry_run_for_model(
     let mut report = json!({
         "dry_run": true,
         "valid": true,
-        "setting": name,
+        "setting": s.name,
         "planned_value": value,
         "oem": s.oem,
         "unit": s.unit,
@@ -1686,7 +1689,7 @@ fn validate_model_reply(spec: &SettingSpec, raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn modern_torque_levels(minimum: u8, maximum: u8) -> Result<[i64; 10]> {
+pub(crate) fn modern_torque_levels(minimum: u8, maximum: u8) -> Result<[i64; 10]> {
     ensure!(
         minimum >= 20 && minimum <= maximum && maximum <= 85,
         "unsupported modern OEM torque bounds {minimum}..{maximum}"
@@ -2138,7 +2141,7 @@ fn restore_date(
     if changed {
         session
             .command(slot, 0x48, 0x50, original, 0x52)
-            .context("date restore outcome uncertain; backup retained")?;
+            .context("date restore failed; outcome may be uncertain; backup retained")?;
         let got = session.command(slot, 0x48, 0x54, &[0], 0x56)?;
         ensure!(
             got.get(..3) == Some(&original[..3]),
@@ -2437,7 +2440,7 @@ fn set_name(
             }
             session
                 .command(slot, 0x17, 0x20, &p, 0x22)
-                .context("name write failed, outcome uncertain; backup retained")?;
+                .context("name write failed; outcome may be uncertain; backup retained")?;
         }
         ensure!(
             s.decode(&read_raw(session, slot, s)?)? == after,
@@ -2495,7 +2498,7 @@ fn set_passkey(
     if changed {
         session
             .command(slot, s.group, s.set, value.as_bytes(), s.set + 2)
-            .context("passkey write failed, outcome uncertain; backup retained")?;
+            .context("passkey write failed; outcome may be uncertain; backup retained")?;
         let got = read_raw(session, slot, s)?;
         validate_model_reply(s, &got)?;
         ensure!(
@@ -4025,5 +4028,96 @@ mod tests {
         assert!(validate_custom_legacy_assist(&boost, &[2, 0xe6, 0x00, 70, 0xf4, 0x01]).is_err());
         assert!(validate_custom_legacy_assist(&boost, &[3, 0x2d, 0x01, 70, 0xf4, 0x01]).is_err());
         assert!(validate_custom_legacy_assist(&boost, &[3, 0xe6, 0x00, 75, 0x58, 0x02]).is_ok());
+    }
+
+    #[test]
+    fn spec_lookup_is_case_insensitive_and_normalizes_setting_name() {
+        let lower = spec_for_model("destination", SettingsModel::Ep800Crg).unwrap();
+        let upper = spec_for_model("DESTINATION", SettingsModel::Ep800Crg).unwrap();
+        let mixed = spec_for_model("Profile1.Boost.Torque", SettingsModel::Ep800Crg).unwrap();
+        assert_eq!(lower.name, upper.name);
+        assert_eq!(mixed.name, "profile1.boost.torque");
+    }
+
+    #[test]
+    fn uncertain_write_wording_is_standardized_across_date_name_and_passkey() {
+        struct FailWrite;
+        impl UnitCommands for FailWrite {
+            fn command(
+                &mut self,
+                _: u8,
+                group: u8,
+                command: u8,
+                params: &[u8],
+                _: u8,
+            ) -> Result<Vec<u8>> {
+                match (group, command) {
+                    (1, 0x3c) => Ok(vec![1, 2, 3, 4, 5, 6, 0xff]),
+                    // maintenance-date GET / SET
+                    (0x48, 0x54) => Ok(vec![25, 1, 1, 0]),
+                    (0x48, 0x50) => anyhow::bail!("timeout"),
+                    // profile1.name GET / SET
+                    (0x17, 0x24) => Ok(vec![params[0], b'A', b'B', 0, 0, 0]),
+                    (0x17, 0x20) => anyhow::bail!("timeout"),
+                    // bluetooth-passkey GET / SET
+                    (0x40, 0x0c) => Ok(b"123456".to_vec()),
+                    (0x40, 0x08) => anyhow::bail!("timeout"),
+                    _ => anyhow::bail!("unexpected {group:02x}/{command:02x}"),
+                }
+            }
+        }
+        let pid = std::process::id();
+        let b1 = std::env::temp_dir().join(format!("cranklink-uncertain-date-{pid}.json"));
+        let b2 = std::env::temp_dir().join(format!("cranklink-uncertain-name-{pid}.json"));
+        let b3 = std::env::temp_dir().join(format!("cranklink-uncertain-passkey-{pid}.json"));
+        let _ = std::fs::remove_file(&b1);
+        let _ = std::fs::remove_file(&b2);
+        let _ = std::fs::remove_file(&b3);
+
+        let e_date = set_for_model(
+            &mut FailWrite,
+            13,
+            "maintenance-date",
+            "2026-06-01",
+            &b1,
+            SettingsModel::Ep800Crg,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e_date:#}").contains("outcome may be uncertain"),
+            "{e_date:#}"
+        );
+
+        let e_name = set_for_model(
+            &mut FailWrite,
+            13,
+            "profile1.name",
+            "TrailBike",
+            &b2,
+            SettingsModel::Ep800Crg,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e_name:#}").contains("outcome may be uncertain"),
+            "{e_name:#}"
+        );
+
+        let e_passkey = set_for_model(
+            &mut FailWrite,
+            2,
+            "bluetooth-passkey",
+            "482913",
+            &b3,
+            SettingsModel::Component("EW-EN100"),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e_passkey:#}").contains("outcome may be uncertain"),
+            "{e_passkey:#}"
+        );
+
+        let _ = std::fs::remove_file(&b1);
+        let _ = std::fs::remove_file(&b2);
+        let _ = std::fs::remove_file(&b3);
     }
 }

@@ -144,12 +144,17 @@ function isRestorableCustomAssist(name: string, value: Value): boolean {
  * limits of the bike's destination, and a destination that a setting left
  * unchanged would exceed: the core refuses those writes too.
  */
-export function unwritableValues(schema: EnrichedSetting[], values: ReadonlyArray<readonly [string, Value]>, region?: WriteBackRegion): string[] {
+export function unwritableEntries(
+  schema: EnrichedSetting[],
+  values: ReadonlyArray<readonly [string, Value]>,
+  region?: WriteBackRegion,
+): Array<{ name: string; label: string }> {
   const number = (value: Value) => (value === null || value === undefined || value === "" ? NaN : Number(value));
   const fits = (name: string, value: number, destination: number) =>
     !Number.isFinite(value) || !Number.isFinite(destination) || fitsDestination(region?.model, name, value, destination);
   const live = Object.entries(region?.live ?? {});
-  const destination = number(region?.live.destination?.value);
+  const changedDestination = values.find(([name]) => name === "destination")?.[1];
+  const destination = number(changedDestination !== undefined ? changedDestination : region?.live.destination?.value);
   const changed = new Set(values.map(([name]) => name));
   return values.flatMap(([name, value]) => {
     const spec = schema.find((setting) => setting.name === name);
@@ -163,8 +168,12 @@ export function unwritableValues(schema: EnrichedSetting[], values: ReadonlyArra
     const inRegion = !region || (name === "destination"
       ? live.every(([other, entry]) => changed.has(other) || fits(other, number(entry?.value), number(value)))
       : fits(name, number(value), destination));
-    return writable && inRegion ? [] : [`${settingLabel(schema, name)} (${formatValue(spec, value)})`];
+    return writable && inRegion ? [] : [{ name, label: `${settingLabel(schema, name)} (${formatValue(spec, value)})` }];
   });
+}
+
+export function unwritableValues(schema: EnrichedSetting[], values: ReadonlyArray<readonly [string, Value]>, region?: WriteBackRegion): string[] {
+  return unwritableEntries(schema, values, region).map((entry) => entry.label);
 }
 
 /** The review's warning for current values in `unwritableValues`. */

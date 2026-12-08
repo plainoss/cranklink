@@ -209,7 +209,7 @@ export class DeviceSimulator extends EventTarget {
 
     if (preset === "eu_default" || preset === "eu") {
       regs.speedLimitCentiKmh = 2500;
-      regs.destinationRegion = 1;
+      regs.destinationRegion = 0;
       regs.tireCircumferenceMm = 2280;
       regs.lampState = 1;
       regs.walkAssistMode = 2;
@@ -221,7 +221,7 @@ export class DeviceSimulator extends EventTarget {
       regs.walkAssistMode = 2;
     } else if (preset === "cargo_heavy" || preset === "cargo") {
       regs.speedLimitCentiKmh = 2500;
-      regs.destinationRegion = 1;
+      regs.destinationRegion = 0;
       regs.tireCircumferenceMm = 2150;
       regs.lampState = 1;
       regs.walkAssistMode = 2;

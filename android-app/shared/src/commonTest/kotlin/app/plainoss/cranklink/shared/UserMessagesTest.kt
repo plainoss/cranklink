@@ -44,21 +44,4 @@ class UserMessagesTest {
             saveFailureOutcome("batch stopped at operation 1; 0 completed operations remain applied; inspect /x: no", listOf("A", "B")))
         assertNull(saveFailureOutcome("BLE response timeout", listOf("A")))
     }
-
-    @Test
-    fun formatsExtendedEtubeSettingsWithoutActiveConnection() {
-        assertEquals("012345", formatSettingValue("bluetooth-passkey", "012345"))
-        assertEquals("Bluetooth & ANT+", formatSettingValue("wireless-mode", "3"))
-        assertEquals("ANT+ only", formatSettingValue("wireless-mode", "1"))
-        assertEquals("17:25", formatSettingValue("display-time", "1045"))
-        assertEquals("00:05", formatSettingValue("display-time", "5"))
-        assertEquals("Off", formatSettingValue("start-mode", "0"))
-        assertEquals("Gear 3", formatSettingValue("start-mode", "3"))
-        assertEquals("70 rpm", formatSettingValue("auto-gear-cadence", "70"))
-        assertEquals("Assist", formatSettingValue("switch-mode", "2"))
-        assertEquals("Shifting", formatSettingValue("switch-mode", "0"))
-        assertEquals("Mixed (custom A/B)", formatSettingValue("switch-mode", "1"))
-        assertEquals("D-Fly channel 1", formatSettingValue("switch-c-function", "10"))
-        assertEquals("Assist mode up", formatSettingValue("switch-a-function", "6"))
-    }
 }

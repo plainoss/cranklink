@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Archive, Download, FileText, Plus, RotateCcw } from "lucide-react";
 import type { InstrumentState, JournalSnapshot } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
-import { formatSetting, listText, settingLabel, unwritableValues } from "../../domain/settingFormat.ts";
+import { formatSetting, listText, settingLabel, unwritableEntries, unwritableValues } from "../../domain/settingFormat.ts";
 import { Button, Card, Disclosure, toast } from "@heroui/react";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 
@@ -44,10 +44,17 @@ function restorePoints(state: InstrumentState): RestorePoint[] {
       && Boolean(state.identity)
       && file.serial?.toUpperCase() === state.identity?.serial.toUpperCase()
       && (file.settingsModel === state.identity?.modelSlug || (state.identity?.isMotor && !file.settingsModel)));
+    const restoreEntries = restorable
+      .filter((file): file is JournalSnapshot & { setting: string } => file.setting !== undefined)
+      .map((file) => [file.setting, file.before] as const);
+    const unwritableNames = new Set(
+      unwritableEntries(state.schema, restoreEntries, { model: state.identity?.modelSlug, live: state.liveValues })
+        .map((entry) => entry.name),
+    );
     const lines = restorable.map((file) =>
       file.setting !== undefined
         ? `${settingLabel(state.schema, file.setting)}: ${formatSetting(state.schema, file.setting, file.before)}${
-          unwritableValues(state.schema, [[file.setting, file.before]]).length ? " (cranklink cannot write this value)" : ""}`
+          unwritableNames.has(file.setting) ? " (cranklink cannot write this value)" : ""}`
         : file.summary);
     const title = files[0].kind === "firmware"
       ? "Firmware image"

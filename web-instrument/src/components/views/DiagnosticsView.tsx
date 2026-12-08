@@ -3,7 +3,7 @@ import { Copy } from "lucide-react";
 import type { InstrumentState, LogEntry } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
 import { Button, Card, Disclosure, Form, Input, Label, TextField } from "@heroui/react";
-import { BUILD_REVISION, formatDiagnosticReport } from "../../domain/diagnostics.ts";
+import { BUILD_REVISION, formatDiagnosticReport, redactLogEntries } from "../../domain/diagnostics.ts";
 
 interface DiagnosticsViewProps {
   state: InstrumentState;
@@ -26,6 +26,7 @@ export function DiagnosticsView({ state, controller }: DiagnosticsViewProps) {
   const logRef = useRef<HTMLDivElement>(null);
   const canRunCommands = state.phase === "ready" && !state.linkLost;
   const report = formatDiagnosticReport(state, { url: location.href, userAgent: navigator.userAgent });
+  const redactedLogs = redactLogEntries(state.logs);
   const copyReport = async () => {
     try {
       if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
@@ -83,10 +84,10 @@ export function DiagnosticsView({ state, controller }: DiagnosticsViewProps) {
           role="log"
           aria-label="Session log"
         >
-          {state.logs.length === 0 ? (
+          {redactedLogs.length === 0 ? (
             <p className="py-8 text-center font-sans text-sm text-muted">No log entries yet.</p>
           ) : (
-            state.logs.map((log) => <LogLine key={log.id} log={log} />)
+            redactedLogs.map((log) => <LogLine key={log.id} log={log} text={log.redactedText} />)
           )}
         </div>
 
@@ -113,8 +114,8 @@ export function DiagnosticsView({ state, controller }: DiagnosticsViewProps) {
   );
 }
 
-function LogLine({ log }: { log: LogEntry }) {
-  const long = log.text.length > COLLAPSE_AT || log.text.split("\n").length > 4;
+function LogLine({ log, text }: { log: LogEntry; text: string }) {
+  const long = text.length > COLLAPSE_AT || text.split("\n").length > 4;
   const className = `console-log-line ${log.stream} leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap ${STREAM_STYLES[log.stream]}`;
   const time = <time className="mr-2 select-none text-muted">[{log.timestamp}]</time>;
 
@@ -122,12 +123,12 @@ function LogLine({ log }: { log: LogEntry }) {
     return (
       <div className={className}>
         {time}
-        <span>{log.text}</span>
+        <span>{text}</span>
       </div>
     );
   }
 
-  const firstLine = log.text.split("\n")[0].slice(0, 120);
+  const firstLine = text.split("\n")[0].slice(0, 120);
   return (
     <Disclosure className={className}>
       <Disclosure.Heading>
@@ -135,7 +136,7 @@ function LogLine({ log }: { log: LogEntry }) {
           {time}
           <span>{firstLine}</span>
           <span className="ml-2 font-sans text-muted underline underline-offset-2">
-            {Math.ceil(log.text.length / 1024)} KB, show all
+            {Math.ceil(text.length / 1024)} KB, show all
           </span>
         </Disclosure.Trigger>
       </Disclosure.Heading>
@@ -144,13 +145,13 @@ function LogLine({ log }: { log: LogEntry }) {
           <Button
             variant="ghost"
             size="sm"
-            onPress={() => navigator.clipboard?.writeText(log.text).catch(() => {})}
+            onPress={() => navigator.clipboard?.writeText(text).catch(() => {})}
             className="absolute right-1.5 top-1.5 font-sans"
           >
             <Copy size={12} aria-hidden="true" />
             Copy
           </Button>
-          <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] pr-16">{prettyJson(log.text)}</pre>
+          <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] pr-16">{prettyJson(text)}</pre>
         </Disclosure.Body>
       </Disclosure.Content>
     </Disclosure>

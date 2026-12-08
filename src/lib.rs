@@ -18,7 +18,9 @@ pub mod storage;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
+pub mod domain;
 pub mod motor_support;
+pub mod registry;
 pub mod unit_models;
 
 #[cfg(test)]

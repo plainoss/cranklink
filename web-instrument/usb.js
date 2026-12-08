@@ -241,12 +241,13 @@ export class WebUsbPort {
       const transfer = Promise.resolve().then(() =>
         this.device.transferOut(this.output.endpointNumber, bytes),
       );
+      transfer.catch(() => {});
       const deadline = new Promise((_, reject) => {
         timer = setTimeout(
           () =>
             reject(
               new Error(
-                `USB write timed out after ${timeout} ms; device outcome uncertain`,
+                `USB write timed out after ${timeout} ms; device outcome may be uncertain`,
               ),
             ),
           timeout,
@@ -255,11 +256,11 @@ export class WebUsbPort {
       const r = await Promise.race([transfer, deadline]);
       if (generation !== this.generation || !this.opened || this.poisoned)
         throw new Error(
-          "USB session changed during write; device outcome uncertain",
+          "USB session changed during write; device outcome may be uncertain",
         );
       if (r.status !== "ok" || r.bytesWritten !== bytes.length)
         throw new Error(
-          `USB write incomplete (${r.bytesWritten}/${bytes.length}); device outcome uncertain`,
+          `USB write incomplete (${r.bytesWritten}/${bytes.length}); device outcome may be uncertain`,
         );
     } catch (cause) {
       // A rejected/expired USB transfer may already have reached the motor.
@@ -268,7 +269,7 @@ export class WebUsbPort {
       const error = new Error(
         detail.includes("uncertain")
           ? detail
-          : `USB write failed: ${detail}; device outcome uncertain`,
+          : `USB write failed: ${detail}; device outcome may be uncertain`,
       );
       this.poisoned = error;
       this.error = error;

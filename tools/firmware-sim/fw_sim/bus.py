@@ -8,7 +8,7 @@ LANE_SECONDARY_CAPACITY = 5
 
 
 def packet_fragments_count(payload_length: int) -> int:
-    """Calculates fragments required for a given payload length under D4.2.0 rules (0x32B34).
+    """Calculates fragments required for a given payload length under D4.2.0 rules.
     
     1..3 bytes -> 1 fragment
     4..6 bytes -> 2 fragments
@@ -22,7 +22,7 @@ def packet_fragments_count(payload_length: int) -> int:
 
 
 class FragmentLane:
-    """Models D4.2.0 packet fragment queue admission logic (0x32B34)."""
+    """Models D4.2.0 packet fragment queue admission logic."""
     def __init__(self, capacity: int = LANE_PRIMARY_CAPACITY, name: str = 'lane'):
         self.capacity = capacity
         self.name = name

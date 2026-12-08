@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """EP800-CRG and Multi-Motor Firmware Speed Limit Patcher.
 
-Backward-compatibility wrapper delegating to patch_motor_speed.py.
+Intentionally retained CLI compatibility entry point documented in
+docs/ep800-speed-limit-patcher.md, delegating to patch_motor_speed.py.
 """
 
 from patch_motor_speed import (
@@ -15,7 +16,6 @@ from patch_motor_speed import (
     find_signatures,
     patch_binary,
     analyze_flash_layout,
-    verify_flash_simulation,
     find_matching_profile,
     verify_in_emulator,
     main,

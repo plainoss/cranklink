@@ -369,11 +369,6 @@ def analyze_flash_layout(data: bytes) -> dict:
     }
 
 
-def verify_flash_simulation(data: bytes) -> dict:
-    """Compatibility alias; returns offline analysis, never a flash verdict."""
-    return analyze_flash_layout(data)
-
-
 def find_matching_profile(data: bytes, profiles: list[dict]) -> dict:
     """Match a stock image or exact eight-byte patch to its pinned base profile."""
     metadata, _ = validate_patched_image(data)
@@ -439,7 +434,7 @@ def verify_boot_clamp(motor, data: bytes, sigs: dict, ceiling: int) -> dict:
 
 def verify_assist_curve(motor, speed: int) -> list[int]:
     """Check the EP8004.2 synthetic EU fixture's actual SET-generated table."""
-    data = motor.u.mem_read(0x200024b0, 16)
+    data = motor.u.mem_read(motor.profile["assist_curve_ram"], 16)
     words = [int.from_bytes(data[i:i + 2], "little") for i in range(0, 16, 2)]
     expected = [speed + 125, speed - 300, speed - 200, speed]
     if words[4:] != expected:
@@ -451,7 +446,6 @@ def verify_in_emulator(
     patched_bin: bytes,
     max_speed_raw: int,
     gateway_path: Path | None = None,
-    patch_info: dict | None = None,
 ) -> dict:
     """Execute selected application paths; full boot and flashing are unmodeled.
 
@@ -670,7 +664,7 @@ def main():
     }
 
     if args.verify:
-        verify_res = verify_in_emulator(patched_plain, raw_speed, args.gateway, patch_info)
+        verify_res = verify_in_emulator(patched_plain, raw_speed, args.gateway)
         result["verification"] = verify_res
 
     # A failed verification must not leave behind a newly generated artifact,

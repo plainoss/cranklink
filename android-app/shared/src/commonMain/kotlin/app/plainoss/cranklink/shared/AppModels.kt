@@ -44,6 +44,8 @@ data class TuningSetting(
     /** Presentation only: backend values, bounds and requests keep their canonical units. */
     val displayScale: Double = 1.0,
     val displayOffset: Double = 0.0,
+    /** Explains why a setting cannot be edited on this connection (e.g. requires wired SM-PCE02 USB). */
+    val readOnlyReason: String? = null,
 )
 
 data class AppState(

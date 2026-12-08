@@ -27,7 +27,7 @@ export function OverviewView({ state, onNavigate }: OverviewViewProps) {
   const isStaged = (...names: string[]) => names.some((name) => state.stagedValues[name] !== undefined);
   // Older drive units lack some settings; show only what this unit reports.
   const has = (...names: string[]) => names.every((name) => state.schema.some((setting) => setting.name === name));
-  const hasProfiles = state.schema.some((setting) => setting.section === "profiles");
+  const hasProfiles = state.schema.some((setting) => setting.name.startsWith("profile1."));
   const stagedCount = Object.keys(state.stagedValues).length;
   const restorePoints = new Set(state.snapshots.filter((s) => s.kind !== "firmware").map((s) => s.group)).size;
 

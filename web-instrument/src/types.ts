@@ -92,6 +92,17 @@ export interface SettingEntry {
   raw: string;
 }
 
+export interface ModernTorqueBounds {
+  torqueMinimum: number;
+  torqueMaximum: number;
+  verified: boolean;
+  levels: number[] | null;
+  eco: number[] | null;
+  trail: number[] | null;
+  boost: number[] | null;
+  reason: string | null;
+}
+
 export interface JournalSnapshot {
   filename: string;
   kind: "full-snapshot" | "setting-backup" | "journal" | "firmware";
@@ -184,6 +195,8 @@ export interface OperationFailure {
   error: string;
   /** Settings in write order for a failed save. */
   settings?: string[];
+  /** True when structured WASM or transport metadata marks the outcome uncertain. */
+  uncertainOutcome?: boolean;
   /** The staged edits were lost with this failure. */
   stagedDiscarded?: boolean;
   /** The staged edits are kept for the next connect to this component. */
@@ -222,11 +235,14 @@ export interface InstrumentState {
   bluetoothSystem: "steps" | "di2" | null;
   bluetoothSystemSource: "detected" | "manual" | null;
   bluetoothMasterSeries: number | null;
+  bluetoothGatewayName: string | null;
   bluetoothSystemPrompt: string | null;
   identity: DeviceIdentity | null;
   units: ComponentUnit[];
   schema: EnrichedSetting[];
   liveValues: Record<string, SettingEntry>;
+  /** Live 17/1C torque bounds for modern drive units (EP600, EP801, EP500). */
+  torqueBounds: ModernTorqueBounds | null;
   unavailableValues: Record<string, string>;
   stagedValues: Record<string, number | string>;
   firmware: FirmwarePackageState;

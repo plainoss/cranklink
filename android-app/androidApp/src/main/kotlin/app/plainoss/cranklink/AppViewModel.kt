@@ -97,6 +97,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val scanning = _scanning.asStateFlow()
     private val _notice = MutableStateFlow<String?>(null)
     val notice = _notice.asStateFlow()
+    private val _lastFailedMasterBike = MutableStateFlow<NearbyBike?>(null)
+    val lastFailedMasterBike = _lastFailedMasterBike.asStateFlow()
     private val _backupFiles = MutableStateFlow<List<String>>(emptyList())
     private val _backupInfo = MutableStateFlow<Map<String, BackupInfo>>(emptyMap())
     /** The demo lists only its own in-memory backups, so they can be restored like a real bike's. */
@@ -224,12 +226,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _scanning.value = false
     }
 
-    fun connect(bike: NearbyBike, pin: String) {
+    fun connect(bike: NearbyBike, pin: String, master: Boolean = true) {
         if (!canConnect()) return
         clearPermissionReceiver()
         stopScan()
         _demo.value = false
         _activeIsUsb.value = false
+        _lastFailedMasterBike.value = null
         lateinit var transport: BleTransport
         val androidGatt = AndroidGatt(
             getApplication(),
@@ -239,7 +242,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         transport = BleTransport(androidGatt)
         activeTransport = transport
-        run { controller.connect() }
+        run {
+            controller.connect(master = master, gatewayName = bike.name)
+            val after = controller.state.value
+            if (master && after.phase == AppPhase.Disconnected && after.error != null) {
+                _lastFailedMasterBike.value = bike
+            }
+        }
+    }
+
+    fun clearFailedMasterBike() {
+        _lastFailedMasterBike.value = null
     }
 
     fun connectUsb(adapter: UsbAdapter) {
@@ -295,6 +308,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopScan()
         _demo.value = false
         _notice.value = null
+        _lastFailedMasterBike.value = null
         _activeIsUsb.value = true
         lateinit var transport: UsbTransport
         val androidUsb = AndroidUsb(getApplication(), device) { message ->
@@ -315,6 +329,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!canConnect()) return
         clearPermissionReceiver()
         stopScan()
+        _lastFailedMasterBike.value = null
         activeTransport?.close()
         activeTransport = null
         _activeIsUsb.value = false

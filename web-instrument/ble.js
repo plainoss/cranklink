@@ -64,6 +64,7 @@ export class WebBleGatt {
       if (this.opened)
         this.fail(
           new Error("Bluetooth disconnected; reconnect before another command"),
+          { preserveQueue: true },
         );
     };
     device.addEventListener("gattserverdisconnected", this.onDisconnect);
@@ -79,7 +80,7 @@ export class WebBleGatt {
       radioDfu: false,
     };
   }
-  clearConnection(reason) {
+  clearConnection(reason, { preserveQueue = false } = {}) {
     this.credentialPrompt?.abort();
     this.credentialPrompt = null;
     this.epoch++;
@@ -90,7 +91,7 @@ export class WebBleGatt {
         ?.removeEventListener("characteristicvaluechanged", handler);
     this.handlers.clear();
     this.chars.clear();
-    this.queue.length = 0;
+    if (!preserveQueue) this.queue.length = 0;
     if (this.pending) {
       const p = this.pending;
       this.pending = null;
@@ -98,11 +99,11 @@ export class WebBleGatt {
       p.reject(reason);
     }
   }
-  fail(error) {
+  fail(error, options) {
     // Preserve credential in memory so user is not prompted for the passkey again
     // on subsequent operations. Credential is cleared on explicit forget() / disconnect.
     this.failure = error;
-    this.clearConnection(error);
+    this.clearConnection(error, options);
     if (this.device.gatt?.connected) this.device.gatt.disconnect();
   }
   async close() {
@@ -307,10 +308,10 @@ export class WebBleGatt {
     await this.bounded(() => c.startNotifications());
   }
   receive(timeout) {
-    this.characteristic(0x2af9);
-    if (this.queue.length) return Promise.resolve(this.queue.shift());
     if (this.pending)
       throw new Error("Concurrent BLE notification reads are disabled");
+    if (this.queue.length) return Promise.resolve(this.queue.shift());
+    this.characteristic(0x2af9);
     if (!timeout) return Promise.resolve(null);
     return new Promise((resolve, reject) => {
       const pending = { resolve, reject, timer: null };

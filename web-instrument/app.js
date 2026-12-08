@@ -20,6 +20,8 @@ let activeSimulator = null;
 let activeSimulatorOptions = {};
 let pendingBleDisconnect = null;
 let releaseBleSessionLock = null;
+let queryCounter = 0;
+const pendingQueries = new Map();
 let port,
   worker,
   busy = false,
@@ -172,7 +174,7 @@ async function rpc(message) {
   Atomics.store(control, 0, 1);
   Atomics.notify(control, 0);
 }
-async function complete(code, error) {
+async function complete(code, error, meta = null) {
   // Persist the command's traces and journals even when closing the port fails.
   if (error && port) {
     try {
@@ -195,8 +197,38 @@ async function complete(code, error) {
     input.focus();
   }
   if (code) print(`[exit ${code}]\n`, "stderr");
-  current?.resolve({ code });
+  current?.resolve({
+    code,
+    ...(meta?.uncertainOutcome ? { uncertainOutcome: true } : {}),
+    ...(meta?.error ? { error: meta.error } : {}),
+  });
   current = null;
+}
+function rejectPendingQueries(reason) {
+  for (const [, pending] of pendingQueries) pending.reject(new Error(reason));
+  pendingQueries.clear();
+}
+function postWorkerQuery(payload) {
+  if (!ready || !worker) return Promise.resolve(null);
+  const id = ++queryCounter;
+  return new Promise((resolve, reject) => {
+    pendingQueries.set(id, { resolve, reject });
+    worker.postMessage({ ...payload, id });
+  }).then((raw) => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  });
+}
+async function queryTorqueBounds(modelSlug, slot) {
+  if (!ready || !worker) return null;
+  return withDeviceLock(() => postWorkerQuery({ type: "query-torque-bounds", modelSlug, slot }));
+}
+async function queryDomain(request) {
+  if (!ready || !worker) return null;
+  return postWorkerQuery({ type: "query-domain", request });
 }
 function startWorker() {
   worker = new Worker("./worker.js", { type: "module" });
@@ -215,6 +247,12 @@ function startWorker() {
       print("Rust WASM ready. Type help.\n");
       return;
     }
+    if (m.type === "query-result") {
+      const pending = pendingQueries.get(m.id);
+      pendingQueries.delete(m.id);
+      pending?.resolve(m.raw);
+      return;
+    }
     if (m.type === "ble-disconnected") {
       const pending = pendingBleDisconnect;
       pendingBleDisconnect = null;
@@ -226,6 +264,7 @@ function startWorker() {
     if (m.type === "host-failed") {
       pendingBleDisconnect?.reject(new Error("Browser host failed during Bluetooth cleanup."));
       pendingBleDisconnect = null;
+      rejectPendingQueries("Browser host failed.");
       ready = false;
       port?.close().catch(() => {});
       print(
@@ -234,10 +273,11 @@ function startWorker() {
       );
       return;
     }
-    if (m.type === "done") complete(m.code);
+    if (m.type === "done") complete(m.code, undefined, { uncertainOutcome: m.uncertainOutcome, error: m.error });
     if (m.type === "fatal") {
       pendingBleDisconnect?.reject(new Error(m.error));
       pendingBleDisconnect = null;
+      rejectPendingQueries(m.error);
       ready = false;
       complete(1, m.error);
     }
@@ -245,6 +285,7 @@ function startWorker() {
   worker.onerror = (e) => {
     pendingBleDisconnect?.reject(new Error(e.message));
     pendingBleDisconnect = null;
+    rejectPendingQueries(e.message);
     ready = false;
     complete(1, e.message);
   };
@@ -421,7 +462,7 @@ async function run(line) {
   const command = tokens[0];
   if (command === "help") {
     print(
-      "Browser commands: connect [auto|usb|serial|ble|sim [model]], disconnect, usb-info, ble-info, import, files, download FILE, cat FILE, clear\nRust commands: units, probe, settings schema|read|set|restore|batch, firmware inspect|probe|flash dcas|rx|ble-pair, adapter status|power-cycle, ble test-link\nUse --help after any Rust command. Firmware, backups, traces and journals live in durable browser storage.\nConnect auto prefers Web Serial on Windows; other platforms use WebUSB. Bluetooth is experimental and explicit: connect ble. Simulator mode: connect sim [model]. The selected transport sets --port webserial, webusb or webble. Over Bluetooth, only the experimental EP800 `firmware flash ble-pair` relay is available; BLE recovery and radio DFU are not. Connecting and reading settings do not enter firmware mode.\n",
+      "Browser commands: connect [auto|usb|serial|ble|sim [model]], disconnect, usb-info, ble-info, import, files, download FILE, cat FILE, clear\nRust commands: units, probe, settings schema|read|set|restore|batch, firmware inspect|probe|flash dcas|rx|wired-pair|ble-pair, adapter status|power-cycle, ble test-link\nUse --help after any Rust command. Firmware, backups, traces and journals live in durable browser storage.\nConnect auto prefers Web Serial on Windows; other platforms use WebUSB. Bluetooth is experimental and explicit: connect ble. Simulator mode: connect sim [model]. The selected transport sets --port webserial, webusb or webble. Over Bluetooth, only the experimental EP800 `firmware flash ble-pair` relay is available; BLE recovery and radio DFU are not. Connecting and reading settings do not enter firmware mode.\n",
     );
     return { code: 0 };
   }
@@ -610,6 +651,8 @@ window.estepsTerminal = {
   setAdapterDisconnectHandler: (handler) => {
     adapterDisconnectHandler = handler;
   },
+  queryTorqueBounds,
+  queryDomain,
   ...(import.meta.env.DEV ? {
     get simulator() {
       return activeSimulator;

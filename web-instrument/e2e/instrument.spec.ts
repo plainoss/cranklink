@@ -489,6 +489,9 @@ test.describe("cranklink Drive Unit Field Instrument (WASM + Wire Simulator)", (
     const result = page.getByTestId("fw-check-result");
     await expect(result).toContainText("Non-erasing check passed");
     await expect(result).toContainText("Drive unit 010203040506 (DCAS 4.2.0.0, RX 4.1.11.0) with images DCAS 4.2.0.0 and RX 4.1.11.0.");
+    // `firmware flash ble-pair` closes Bluetooth on completion, so programming stays disabled until reconnected.
+    await expect(page.getByTestId("btn-fw-flash-pair")).toBeDisabled();
+    await page.evaluate(() => (window as any).cranklinkInstrumentController.update({ linkLost: false }));
 
     // Programming keeps the write dialog.
     await page.getByTestId("btn-fw-flash-pair").click();
@@ -540,11 +543,11 @@ test.describe("cranklink Drive Unit Field Instrument (WASM + Wire Simulator)", (
     await page.getByTestId("btn-connect-sim").click();
     await expect(page.getByTestId("identity-strip")).toContainText("EP800-CRG");
 
-    // An agent's region change is marked as regulated. Region 0
-    // keeps the simulator's 25 km/h and has no power cap, so the core accepts it.
+    // An agent's region change is marked as regulated. Region 1
+    // permits the simulator's 25 km/h (19–32 km/h) and has no power cap, so the core accepts it.
     const rpcPromise = page.evaluate(() => (window as any).webMcpServer.handleRequest("tools/call", {
       name: "cranklink_set_setting",
-      arguments: { name: "destination", value: 0 },
+      arguments: { name: "destination", value: 1 },
     }));
     const approvalBanner = page.getByTestId("mcp-approval-banner");
     await expect(approvalBanner.getByLabel("Regulated setting")).toBeVisible();
@@ -552,7 +555,7 @@ test.describe("cranklink Drive Unit Field Instrument (WASM + Wire Simulator)", (
     expect(((await rpcPromise) as any).completed).toBe(1);
 
     // Save & disconnect opens the review rather than writing straight away.
-    await page.evaluate(() => (window as any).cranklinkInstrumentController.stageParameter("destination", 1));
+    await page.evaluate(() => (window as any).cranklinkInstrumentController.stageParameter("destination", 0));
     await page.getByTestId("btn-disconnect").click();
     await page.getByTestId("btn-save-disconnect").click();
     const review = page.getByTestId("review-dialog");
@@ -797,7 +800,8 @@ test("STEPS with Di2 components still detects the motor system", async ({ page }
 
 test("unknown master asks for routing before service and keeps the original connection", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 851 });
-  await selectSimulatedBluetoothDevice(page, false, true, false, false, [1, 0x08, 1]);
+  // 0x0b is an uncatalogued master series (0x08 is DU-E6000 STEPS in the unified registry).
+  await selectSimulatedBluetoothDevice(page, false, true, false, false, [1, 0x0b, 1]);
   const choice = page.getByTestId("bluetooth-system-dialog");
   await expect(choice).toBeVisible();
   await expect(choice).toBeInViewport();

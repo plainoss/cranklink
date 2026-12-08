@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { SessionController } from "./src/core/sessionController.ts";
-import { formatDiagnosticReport, redactDiagnosticText } from "./src/domain/diagnostics.ts";
+import { formatDiagnosticReport, redactDiagnosticText, redactLogEntries } from "./src/domain/diagnostics.ts";
 
 test("failed connection report keeps full cause, cleanup, routing and command history", () => {
   const state = new SessionController().getState();
@@ -45,4 +45,12 @@ test("bike passkey values read or written as settings are redacted per log entry
   for (const secret of ["482913", "135790", "343832393133", "246810", "323436383130"]) assert.ok(!report.includes(secret), secret);
   assert.ok(report.includes("bluetooth-passkey"));
   assert.ok(report.includes('"serial":"123456"'), "entries without a passkey stay intact");
+
+  // Rendered session log lines and per-line copy actions use redactLogEntries with the same context tracking.
+  const entries = redactLogEntries(state.logs);
+  assert.equal(entries.length, state.logs.length);
+  for (const secret of ["482913", "135790", "343832393133", "246810", "323436383130"]) {
+    assert.ok(entries.every((e) => !e.redactedText.includes(secret)), `rendered log leaked ${secret}`);
+  }
+  assert.ok(entries[5].redactedText.includes('"serial":"123456"'));
 });

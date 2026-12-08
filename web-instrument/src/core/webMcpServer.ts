@@ -75,49 +75,17 @@ export const MCP_TOOLS = [
     description: "Select a catalogued component from the current inventory and load its settings. Save or discard staged edits first.",
     inputSchema: { type: "object", properties: { slot: { type: "integer", minimum: 0, maximum: 31 } }, required: ["slot"] },
   },
-  // Retain legacy esteps_* aliases for backwards compatibility
-  {
-    name: "esteps_probe",
-    description: "Alias for cranklink_probe.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "esteps_get_schema",
-    description: "Alias for cranklink_get_schema.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "esteps_read_settings",
-    description: "Alias for cranklink_read_settings.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  {
-    name: "esteps_set_setting",
-    description: "Alias for cranklink_set_setting.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        name: { type: "string" },
-        value: { type: "string" },
-      },
-      required: ["name", "value"],
-    },
-  },
-  {
-    name: "esteps_batch_settings",
-    description: "Alias for cranklink_batch_settings.",
-    inputSchema: {
-      type: "object",
-      properties: { operations: { type: "array" } },
-      required: ["operations"],
-    },
-  },
-  {
-    name: "esteps_create_backup",
-    description: "Alias for cranklink_create_backup.",
-    inputSchema: { type: "object", properties: {} },
-  },
 ];
+
+/** Backwards-compatible aliases documented in web-instrument/README.md and exercised by E2E tests. */
+const LEGACY_TOOL_ALIASES: Record<string, string> = {
+  esteps_probe: "cranklink_probe",
+  esteps_get_schema: "cranklink_get_schema",
+  esteps_read_settings: "cranklink_read_settings",
+  esteps_set_setting: "cranklink_set_setting",
+  esteps_batch_settings: "cranklink_batch_settings",
+  esteps_create_backup: "cranklink_create_backup",
+};
 
 export class WebMCPServer {
   private controller: SessionController;
@@ -179,21 +147,11 @@ export class WebMCPServer {
               name: "Live Component Settings",
               mimeType: "application/json",
             },
-            {
-              uri: "esteps://device/identity",
-              name: "Drive Unit Identity (Legacy Alias)",
-              mimeType: "application/json",
-            },
-            {
-              uri: "esteps://device/settings",
-              name: "Live Drive Unit Settings (Legacy Alias)",
-              mimeType: "application/json",
-            },
           ],
         };
 
       case "resources/read":
-        if (params.uri === "cranklink://device/identity" || params.uri === "esteps://device/identity") {
+        if (params.uri === "cranklink://device/identity") {
           return {
             contents: [
               {
@@ -204,7 +162,7 @@ export class WebMCPServer {
             ],
           };
         }
-        if (params.uri === "cranklink://device/settings" || params.uri === "esteps://device/settings") {
+        if (params.uri === "cranklink://device/settings") {
           const flat = Object.fromEntries(
             Object.entries(state.liveValues).map(([k, v]) => [k, v.value]),
           );
@@ -236,7 +194,8 @@ export class WebMCPServer {
     }
   }
 
-  private async callTool(name: string, args: any): Promise<any> {
+  private async callTool(rawName: string, args: any): Promise<any> {
+    const name = LEGACY_TOOL_ALIASES[rawName] ?? rawName;
     const state = this.controller.getState();
 
     if (name === "cranklink_list_components") {
@@ -247,39 +206,38 @@ export class WebMCPServer {
       return this.controller.selectComponent(args.slot);
     }
 
-    if (name === "cranklink_probe" || name === "esteps_probe") {
+    if (name === "cranklink_probe") {
       if (!state.identity) throw new Error("Select a connected component first.");
       return this.controller.getState().identity;
     }
 
-    if (name === "cranklink_get_schema" || name === "esteps_get_schema") {
+    if (name === "cranklink_get_schema") {
       return this.controller.getState().schema;
     }
 
-    if (name === "cranklink_read_settings" || name === "esteps_read_settings") {
+    if (name === "cranklink_read_settings") {
       this.requireConnectedIdle();
       const entries = await this.controller.readAllParameters();
       return Object.fromEntries(Object.entries(entries).map(([k, v]) => [k, v.value]));
     }
 
-    if (name === "cranklink_create_backup" || name === "esteps_create_backup") {
+    if (name === "cranklink_create_backup") {
       this.requireConnectedIdle();
       const filename = await this.controller.captureManualSnapshot();
       return { filename };
     }
 
-    if (
-      name === "cranklink_set_setting" ||
-      name === "esteps_set_setting" ||
-      name === "cranklink_batch_settings" ||
-      name === "esteps_batch_settings"
-    ) {
+    if (name === "cranklink_set_setting" || name === "cranklink_batch_settings") {
       const ops: Array<{ name: string; value: string | number }> =
-        name === "cranklink_set_setting" || name === "esteps_set_setting"
+        name === "cranklink_set_setting"
           ? [{ name: args.name, value: args.value }]
-          : (args.operations || [])
-              .filter((op: any) => op.op === "set")
+          : (Array.isArray(args.operations) ? args.operations : [])
+              .filter((op: any) => op && op.op === "set")
               .map((op: any) => ({ name: op.name, value: op.value }));
+
+      if (ops.length === 0) {
+        throw new Error("Specify at least one setting change in operations.");
+      }
 
       const requestedNames = new Set<string>();
       for (const op of ops) {
@@ -325,7 +283,7 @@ export class WebMCPServer {
         if (!spec || spec.read_only || !currentLive[op.name]) throw new Error(`Setting ${op.name} is unavailable or read-only.`);
       }
 
-      const approved = await this.controller.requestMcpApproval(name, args, diff);
+      const approved = await this.controller.requestMcpApproval(rawName, args, diff);
       if (!approved) {
         throw new Error("Transaction rejected by operator.");
       }

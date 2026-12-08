@@ -490,8 +490,7 @@ impl Wire {
             // Wake early only for a send that is still allowed, or to end the
             // attempt once the TX at the cap has had its RETRY. In the window's
             // last RETRY no key may be sent, but replies must still be read.
-            if !self.decoder.has_partial()
-                && !(self.seq.progress && self.seq.outstanding)
+            if !(self.decoder.has_partial() || self.seq.progress && self.seq.outstanding)
                 && (self.seq.next_send + RETRY <= window_end || self.seq.tx_count >= MAX_TX)
             {
                 deadline = deadline.min(self.seq.next_send);

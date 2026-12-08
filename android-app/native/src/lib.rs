@@ -45,6 +45,8 @@ enum Request {
         master: bool,
         #[serde(default)]
         transport: TransportKind,
+        #[serde(default)]
+        gateway_name: Option<String>,
     },
     Read {
         serial: String,
@@ -226,6 +228,27 @@ fn backup_directory(path: &str) -> Result<PathBuf> {
     std::fs::canonicalize(path).context("resolve private backup directory")
 }
 
+fn parse_backup_sort_key(name: &str) -> Option<(u64, u64, u32)> {
+    let stem = name.strip_prefix("backup-")?.strip_suffix(".backup.json")?;
+    let mut parts = stem.splitn(3, '-');
+    let _serial = parts.next()?;
+    let ts_part = parts.next()?;
+    let tail = parts.next();
+    let (ts_clean, ts_index) = match ts_part.split_once('.') {
+        Some((t, idx)) => (t, idx.parse::<u32>().ok()?),
+        None => (ts_part, 0),
+    };
+    let ts_ms: u64 = ts_clean.parse().ok()?;
+    let (counter, index) = match tail {
+        Some(tail) => match tail.split_once('.') {
+            Some((c, idx)) => (c.parse::<u64>().ok()?, idx.parse::<u32>().ok()?),
+            None => (tail.parse::<u64>().ok()?, 0),
+        },
+        None => (0, ts_index),
+    };
+    Some((ts_ms, counter, index))
+}
+
 fn list_backups(directory: &Path) -> Result<Vec<String>> {
     let mut backups = Vec::new();
     for entry in std::fs::read_dir(directory)? {
@@ -233,13 +256,23 @@ fn list_backups(directory: &Path) -> Result<Vec<String>> {
         if entry.file_type()?.is_file() {
             if let Some(name) = entry.file_name().to_str() {
                 if valid_backup_name(name) {
-                    backups.push(name.to_owned());
+                    let sort_key = parse_backup_sort_key(name).unwrap_or_else(|| {
+                        let mtime_ms = entry
+                            .metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                            .unwrap_or(0);
+                        (mtime_ms, 0, 0)
+                    });
+                    backups.push((sort_key, name.to_owned()));
                 }
             }
         }
     }
-    backups.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(backups)
+    backups.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    Ok(backups.into_iter().map(|(_, name)| name).collect())
 }
 
 fn valid_backup_name(name: &str) -> bool {
@@ -409,6 +442,20 @@ fn require_steps_system(detection: &SystemDetection) -> Result<()> {
     Ok(())
 }
 
+/// Gateways whose BLE firmware requires or prefers normal routing rather than
+/// bus-master takeover, delegated to the shared core registry table.
+fn gateway_prefers_normal_routing(master_series: Option<u8>, gateway_model: Option<&str>) -> bool {
+    cranklink::registry::ble_gateway_prefers_normal_routing(master_series, gateway_model)
+}
+
+fn effective_master_routing(
+    requested_master: bool,
+    detection: &SystemDetection,
+    gateway_model: Option<&str>,
+) -> bool {
+    requested_master && !gateway_prefers_normal_routing(detection.master_series, gateway_model)
+}
+
 fn close_active() -> Result<()> {
     ACTIVE.with(|cell| {
         let Some(active) = cell.borrow_mut().take() else {
@@ -455,7 +502,9 @@ fn execute(
         return Ok(json!({"disconnected":true,"backups":list_backups(directory)?}));
     }
     if let Request::Connect {
-        master, transport, ..
+        master,
+        transport,
+        gateway_name,
     } = request
     {
         close_active()?;
@@ -470,7 +519,8 @@ fn execute(
                     // shifting-only system never enters master routing.
                     let detection = session.detect_system()?;
                     require_steps_system(&detection)?;
-                    let effective_master = master && detection.master_series != Some(0x12);
+                    let effective_master =
+                        effective_master_routing(master, &detection, gateway_name.as_deref());
                     session.set_master_routing(effective_master)?;
                     let identity = session.start(None)?;
                     let motor = read_identity(&mut session, &identity)?;

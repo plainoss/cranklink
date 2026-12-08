@@ -317,5 +317,78 @@ describe("E8000 region-based assist speed", () => {
     assert.doesNotMatch(describedUsb.message, /Bluetooth/i);
     assert.equal(describedUsb.outcome, "No change was written. Your staged values are kept.");
   });
+
+  it("does not auto-stage assist-pattern=4 on unchanged boost/trail and cleans up preset levels on revert", () => {
+    const h = connected("usb");
+    // Live state is assist-pattern=2 (Dynamic), boost-level=2, trail-level=0.
+    // Re-staging the unchanged live boost-level or trail-level must NOT stage assist-pattern=4.
+    h.controller.stageParameter("boost-level", 2);
+    assert.deepEqual(h.controller.getState().stagedValues, {});
+    h.controller.stageParameter("trail-level", 0);
+    assert.deepEqual(h.controller.getState().stagedValues, {});
+
+    // Staging Explorer (3) auto-stages boost=1 and trail=1; reverting assist-pattern must clean both up.
+    h.controller.stageParameter("assist-pattern", 3);
+    assert.deepEqual(h.controller.getState().stagedValues, {
+      "assist-pattern": 3,
+      "boost-level": 1,
+      "trail-level": 1,
+    });
+    h.controller.revertParameter("assist-pattern");
+    assert.deepEqual(h.controller.getState().stagedValues, {});
+
+    // When live is Custom (4, boost=0, trail=2), staging Dynamic (2) auto-stages boost=2 and trail=0;
+    // reverting assist-pattern cleans up those auto-staged levels and restores prior explicit edits.
+    (h.controller as any).update({
+      liveValues: {
+        ...h.controller.getState().liveValues,
+        "assist-pattern": { value: 4, raw: "04" },
+        "boost-level": { value: 0, raw: "03000046f401" },
+        "trail-level": { value: 2, raw: "02000046f401" },
+      },
+    });
+    h.controller.stageParameter("boost-level", 1);
+    h.controller.stageParameter("assist-pattern", 2);
+    assert.deepEqual(h.controller.getState().stagedValues, {
+      "assist-pattern": 2,
+      "boost-level": 2,
+      "trail-level": 0,
+    });
+    h.controller.revertParameter("assist-pattern");
+    assert.deepEqual(h.controller.getState().stagedValues, { "boost-level": 1 });
+    h.controller.discardAllStaged();
+
+    // Live assist-pattern=2 with non-preset custom ratios:
+    // 1. Re-staging assist-pattern=2 directly must NOT auto-stage boost=2/trail=0.
+    // 2. Staging assist-pattern=3 then reverting via stageParameter("assist-pattern", 2) restores empty stagedValues.
+    (h.controller as any).update({
+      liveValues: {
+        ...h.controller.getState().liveValues,
+        "assist-pattern": { value: 2, raw: "02" },
+        "boost-level": { value: "custom (230%)", raw: "03e60046f401" },
+        "trail-level": { value: "custom (100%)", raw: "02640046f401" },
+      },
+    });
+    h.controller.stageParameter("assist-pattern", 2);
+    assert.deepEqual(h.controller.getState().stagedValues, {});
+    h.controller.stageParameter("assist-pattern", 3);
+    assert.deepEqual(h.controller.getState().stagedValues, {
+      "assist-pattern": 3,
+      "boost-level": 1,
+      "trail-level": 1,
+    });
+    h.controller.stageParameter("assist-pattern", 2);
+    assert.deepEqual(h.controller.getState().stagedValues, {});
+  });
+
+  it("distinguishes legacy assist-pattern schemas from dual-profile torque schemas for OverviewView", () => {
+    for (const model of ["e8000", "e7000", "e6100"] as const) {
+      const schema = enrichSchema(JSON.parse(fs.readFileSync(new URL(`./schemas/${model}.json`, import.meta.url), "utf8")), model);
+      assert.equal(schema.some((s) => s.section === "profiles"), true, `${model} has assist-pattern in profiles section`);
+      assert.equal(schema.some((s) => s.name.startsWith("profile1.")), false, `${model} has no profile1.* torque settings`);
+    }
+    const overviewSrc = fs.readFileSync(new URL("./src/components/views/OverviewView.tsx", import.meta.url), "utf8");
+    assert.match(overviewSrc, /setting\.name\.startsWith\("profile1\."\)/);
+  });
 });
 
