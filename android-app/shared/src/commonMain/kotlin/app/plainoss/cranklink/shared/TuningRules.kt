@@ -132,7 +132,7 @@ internal object TuningRules {
     }
 
     fun validate(setting: TuningSetting, value: String): String {
-        require(setting.writable) { "${setting.label} is read-only." }
+        require(setting.writable) { setting.readOnlyReason ?: "${setting.label} is read-only." }
         if (value == "unset") {
             require(setting.nullable) { "${setting.label} needs a value and cannot be cleared." }
             return value
@@ -171,10 +171,25 @@ internal object TuningRules {
         val effective = values + changes
         if (identity.modelSlug !in regionOnlyModels && ("speed-limit" in changes || "destination" in changes)) {
             val speed = effective["speed-limit"]?.toDoubleOrNull()
-            val destination = effective["destination"]?.toIntOrNull()
+            val destination = effective["destination"]?.toDoubleOrNull()?.toInt()
             if (speed != null) {
                 val range = speedRange(identity.modelSlug, destination)
                 require(range != null && speed in range) { "Assist speed does not fit the selected market region." }
+            }
+        }
+        val effectiveDestination = effective["destination"]?.toDoubleOrNull()?.toInt()
+        if (effectiveDestination == 3) {
+            if ("destination" in changes) {
+                require(listOf("eco", "trail", "boost").all { (effective["max-power.$it"]?.toDoubleOrNull() ?: 0.0) <= 400.0 }) {
+                    "Region 3 limits maximum motor power to 400 W. Lower it first."
+                }
+            } else {
+                changes.filterKeys { it.startsWith("max-power.") }.forEach { (_, text) ->
+                    val power = text.toDoubleOrNull() ?: return@forEach
+                    require(power <= 400.0) {
+                        "Region 3 limits maximum motor power to 400 W."
+                    }
+                }
             }
         }
         val minTorque = effective["torque-minimum"]?.toDoubleOrNull()
@@ -182,17 +197,10 @@ internal object TuningRules {
         if (minTorque != null && maxTorque != null) {
             require(minTorque <= maxTorque) { "Minimum torque exceeds maximum torque." }
         }
-        changes.filterKeys { ".torque" in it }.forEach { (name, text) ->
+        changes.filterKeys { ".torque" in it }.forEach { (_, text) ->
             val torque = text.toDoubleOrNull() ?: return@forEach
             if (minTorque != null) require(torque >= minTorque) { "Torque is below the factory minimum." }
             if (maxTorque != null) require(torque <= maxTorque) { "Torque is above the factory maximum." }
-            // Dynamic modern levels and drivetrain constraints remain authoritative in Rust.
-            if (isModern(identity.modelSlug) && minTorque != null && maxTorque != null) {
-                val levels = verifiedTorqueLevels(minTorque, maxTorque)
-                check(levels.isNotEmpty()) { "Torque levels for factory bounds ${formatNumber(minTorque)}–${formatNumber(maxTorque)} Nm are not verified. Torque changes are unavailable for this motor." }
-                val permitted = modeTorqueLevels(name, levels)
-                require(permitted.any { it.toDouble() == torque }) { "Choose a supported basic-mode torque level." }
-            }
         }
     }
 

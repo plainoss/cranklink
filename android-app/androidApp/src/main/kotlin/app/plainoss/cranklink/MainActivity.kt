@@ -139,6 +139,7 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
     val usbAdapters by vm.usbAdapters.collectAsStateWithLifecycle()
     val activeIsUsb by vm.activeIsUsb.collectAsStateWithLifecycle()
     val notice by vm.notice.collectAsStateWithLifecycle()
+    val failedMasterBike by vm.lastFailedMasterBike.collectAsStateWithLifecycle()
     val backups by vm.backupFiles.collectAsStateWithLifecycle()
     val backupInfo by vm.backupInfo.collectAsStateWithLifecycle()
     // One navigation: Overview is home and every other screen opens from it.
@@ -146,6 +147,7 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
     var showScan by remember { mutableStateOf(false) }
     var showUsb by remember { mutableStateOf(false) }
     var selectedBike by remember { mutableStateOf<NearbyBike?>(null) }
+    var selectedNormalRouting by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var disconnect by remember { mutableStateOf(false) }
@@ -155,7 +157,16 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
     val busy = state.phase !in listOf(AppPhase.Ready, AppPhase.Disconnected)
     val connected = state.identity != null
     // A session can end on any screen; only Backup & Restore works without a bike.
-    LaunchedEffect(connected) { if (!connected && screen != Backup) screen = Home }
+    LaunchedEffect(connected) {
+        if (!connected) {
+            if (screen != Backup) screen = Home
+            review = false
+            discard = false
+            disconnect = false
+            disconnectAfterSave = false
+            restoreFile = null
+        }
+    }
     BackHandler(enabled = connected || busy || screen != Home) {
         when {
             screen != Home -> screen = Home
@@ -271,8 +282,20 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
                         Text(message, color = Color(0xFF78452A), fontSize = 13.sp)
                         if (state.error != null && state.phase == AppPhase.Disconnected)
                             Text(state.status, color = Color(0xFF78452A), fontSize = 12.sp)
+                        if (!connected && !busy && state.error != null && failedMasterBike != null) {
+                            TextButton(
+                                onClick = {
+                                    val bike = failedMasterBike
+                                    vm.clearFailedMasterBike()
+                                    vm.controller.dismissError()
+                                    selectedNormalRouting = true
+                                    selectedBike = bike
+                                },
+                                contentPadding = PaddingValues(0.dp),
+                            ) { Text("Retry with normal Bluetooth routing") }
+                        }
                     }
-                    IconButton(onClick = { vm.controller.dismissError(); vm.showNotice(null) }) { Icon(Icons.Default.Close, "Dismiss message") }
+                    IconButton(onClick = { vm.controller.dismissError(); vm.showNotice(null); vm.clearFailedMasterBike() }) { Icon(Icons.Default.Close, "Dismiss message") }
                 }
             }
             // Above every page: a session can end while Backups is open.
@@ -323,7 +346,7 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
                 if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (nearby.isEmpty()) Text(if (scanning) "Looking for E-TUBE gateways…" else "No gateways found. Activate connection mode and scan again.", color = Muted)
                 nearby.forEach { bike ->
-                    OutlinedCard(onClick = { vm.stopScan(); showScan = false; selectedBike = bike }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedCard(onClick = { vm.stopScan(); showScan = false; selectedNormalRouting = false; selectedBike = bike }, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.ElectricBike, null, tint = Pine)
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -376,10 +399,15 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
         dismissButton = { TextButton(onClick = { showUsb = false }) { Text("Close") } },
     )
     selectedBike?.let { bike ->
-        PasskeyDialog(bike.name, onDismiss = { selectedBike = null }) { pin ->
+        PasskeyDialog(
+            name = bike.name,
+            initialNormalRouting = selectedNormalRouting,
+            onDismiss = { selectedBike = null; selectedNormalRouting = false },
+        ) { pin, master ->
             selectedBike = null
+            selectedNormalRouting = false
             screen = Home
-            vm.connect(bike, pin)
+            vm.connect(bike, pin, master = master)
         }
     }
     // Undoing the last change from the review leaves nothing to save.
@@ -557,7 +585,12 @@ private fun OverviewScreen(state: AppState, demo: Boolean, enabled: Boolean, onO
         Card(shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Drive unit details", fontWeight = FontWeight.SemiBold)
-                DetailRow("Link", when { demo -> "Demo"; identity.isUsb -> "USB (SM-PCE02)"; else -> "Bluetooth LE" })
+                DetailRow("Link", when {
+                    demo -> "Demo"
+                    identity.isUsb -> "USB (SM-PCE02)"
+                    identity.masterRouting -> "Bluetooth LE (master)"
+                    else -> "Bluetooth LE (normal)"
+                })
                 DetailRow("Settings read", "${state.values.size} (${state.unavailable.size} unavailable)")
                 DetailRow("Application version", identity.dcasVersion)
                 DetailRow("Motor controller version", identity.rxVersion)
@@ -633,6 +666,10 @@ private fun TuneScreen(tuneSection: TuneSection, state: AppState, enabled: Boole
                     }
                 }
             }
+        }
+        val e8000Note = if (section == "geometry") state.identity?.let(::e8000BluetoothSupportNote) else null
+        if (e8000Note != null) item {
+            NoticeCard("Available E8000 / E8080 settings", e8000Note)
         }
         // The caution only makes sense above settings it applies to.
         if (section == "oem" && filtered.isNotEmpty()) item {
@@ -716,11 +753,13 @@ private fun SettingRow(setting: TuningSetting, state: AppState, enabled: Boolean
                 color = Color(0xFF8A5A14), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             else if (changed) Text("Bike: ${displayValue(setting, state.values[setting.name] ?: "—", state.identity?.modelSlug)}", color = Muted, fontSize = 11.sp)
             else if (!setting.writable) {
-                val usbHint = state.bluetoothLockReason(setting.name)
+                val reason = setting.readOnlyReason ?: state.bluetoothLockReason(setting.name)
                 Text(
-                    usbHint ?: "Read only",
-                    color = if (usbHint != null) Color(0xFF8A5A14) else Muted,
+                    reason ?: "Read only",
+                    color = if (reason != null) Color(0xFF8A5A14) else Muted,
                     fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
@@ -761,11 +800,14 @@ private fun EditSettingDialog(setting: TuningSetting, current: String, model: St
             if (setting.description.isNotBlank()) Text(setting.description, fontSize = 14.sp, lineHeight = 21.sp)
             // Enumerations, such as mode names or assist patterns, get named buttons instead of a number and slider.
             val choices = remember(setting, model) { setting.editChoices(model) }
-            if (choices.isNotEmpty()) choices.forEach { choice ->
-                OutlinedButton(onClick = { value = setting.inputText(choice); edited = true }, modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = if (value == setting.inputText(choice)) Lime else Color.Transparent)) {
-                    Text(displayValue(setting, choice, model))
+            if (choices.isNotEmpty()) {
+                choices.forEach { choice ->
+                    OutlinedButton(onClick = { value = setting.inputText(choice); edited = true }, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = if (value == setting.inputText(choice)) Lime else Color.Transparent)) {
+                        Text(displayValue(setting, choice, model))
+                    }
                 }
+                if (inputError != null) Text(inputError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
             } else {
                 OutlinedTextField(value = value, onValueChange = { value = it; edited = true }, label = { Text(if (setting.unit.isBlank()) "Value" else "Value · ${setting.unit}") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -892,12 +934,18 @@ private fun BackupInfo.writable(settings: List<TuningSetting>): Boolean {
 }
 
 @Composable
-private fun PasskeyDialog(name: String, onDismiss: () -> Unit, onConnect: (String) -> Unit) {
+private fun PasskeyDialog(
+    name: String,
+    initialNormalRouting: Boolean = false,
+    onDismiss: () -> Unit,
+    onConnect: (String, Boolean) -> Unit,
+) {
     var passkey by remember { mutableStateOf("") }
+    var normalRouting by remember(name, initialNormalRouting) { mutableStateOf(initialNormalRouting) }
     val focus = remember { FocusRequester() }
     // Open the number pad straight away, as the web dialog focuses its field.
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val connect = { if (passkey.length == 6) { onConnect(passkey); passkey = "" } }
+    val connect = { if (passkey.length == 6) { onConnect(passkey, !normalRouting); passkey = "" } }
     AlertDialog(onDismissRequest = onDismiss, icon = { Icon(Icons.Default.Lock, null, tint = Pine) }, title = { Text("Your bike’s passkey") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Enter the six-digit E-TUBE passkey for $name. It is used for this connection and isn’t saved.")
@@ -905,6 +953,18 @@ private fun PasskeyDialog(name: String, onDismiss: () -> Unit, onConnect: (Strin
                 modifier = Modifier.focusRequester(focus),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { connect() }), visualTransformation = PasswordVisualTransformation())
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { normalRouting = !normalRouting }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Checkbox(checked = normalRouting, onCheckedChange = { normalRouting = it })
+                Column(Modifier.weight(1f)) {
+                    Text("Use normal Bluetooth routing", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Fallback if your bike’s gateway rejects master routing. Region, wheel size, and lights may require a wired SM-PCE02 adapter.",
+                        fontSize = 11.sp, color = Muted, lineHeight = 15.sp)
+                }
+            }
         } }, confirmButton = { Button(onClick = { connect() }, enabled = passkey.length == 6) { Text("Connect") } },
         dismissButton = { TextButton(onClick = { passkey = ""; onDismiss() }) { Text("Cancel") } })
 }

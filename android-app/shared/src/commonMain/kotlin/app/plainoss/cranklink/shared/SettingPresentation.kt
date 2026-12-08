@@ -101,14 +101,14 @@ fun TuningSetting.inputText(backendText: String): String {
 /** Format canonical snapshot/backup values without requiring an active connection. */
 fun formatSettingValue(name: String, canonical: String, model: String? = null): String {
     if (canonical == "unset") return "Not set"
-    if (name.endsWith(".name") || name == "maintenance-date" || name == "bluetooth-passkey") return canonical
+    if (name.endsWith(".name") || name == "maintenance-date") return canonical
     val number = canonical.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return canonical
     namedChoiceLabel(name, number, model)?.let { return it }
     val presentation = settingPresentation(name, model)
     return withDisplayUnit(formatNumber(presentationNumber(number, presentation.displayScale, presentation.displayOffset)), presentation.unit)
 }
 
-/** Most choices an enumeration may offer as buttons; longer ranges, such as start gears, keep the slider. */
+/** Most choices an enumeration may offer as buttons; longer ranges keep the slider. */
 private const val MAX_NAMED_CHOICES = 8
 
 /**
@@ -140,30 +140,6 @@ private fun namedChoiceLabel(name: String, number: Double, model: String?): Stri
         }
         "boost-level", "trail-level" -> mapOf(0 to "Low", 1 to "Medium", 2 to "High")[choice]
         "destination" -> marketLabel(model, choice)
-        "wireless-mode" -> mapOf(0 to "Radio off", 1 to "ANT+ only", 2 to "Bluetooth only", 3 to "Bluetooth & ANT+")[choice]
-        "display-time" -> {
-            val mins = number.toInt()
-            val h = mins / 60
-            val m = mins % 60
-            "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}"
-        }
-        "start-mode" -> if (choice == 0) "Off" else "Gear $choice"
-        "switch-mode" -> mapOf(0 to "Shifting", 1 to "Mixed (custom A/B)", 2 to "Assist")[choice]
-        "switch-a-function", "switch-b-function", "switch-c-function", "switch-s-function" -> mapOf(
-            0 to "Front shift up",
-            1 to "Front shift down",
-            2 to "Rear shift up",
-            3 to "Rear shift down",
-            4 to "Display screen / left",
-            5 to "Display mode / right",
-            6 to "Assist mode up",
-            7 to "Assist mode down",
-            10 to "D-Fly channel 1",
-            11 to "D-Fly channel 2",
-            12 to "D-Fly channel 3",
-            13 to "D-Fly channel 4",
-            15 to "Disabled",
-        )[choice]
         else -> if (Regex("profile[12]\\.display(?:-oem)?").matches(name)) {
             mapOf(0 to "Eco / Normal / High", 1 to "Eco / Trail / Boost")[choice]
         } else null
@@ -243,24 +219,4 @@ private val standardPresentations = mapOf(
         "Lower bound for assist-profile peak torque. Profile torque values must stay at or above this limit.", "Nm"),
     "torque-maximum" to SettingPresentation("Maximum profile torque",
         "Upper bound for assist-profile peak torque. Profile torque values must stay at or below this limit.", "Nm"),
-    "wireless-mode" to SettingPresentation("Wireless mode",
-        "Selects the derailleur's active radios (Bluetooth Low Energy and ANT+). ANT+ only turns Bluetooth off, so it can only be set over USB."),
-    "display-time" to SettingPresentation("Display time",
-        "Cycle computer clock time in minutes from midnight (0–1439).", "min"),
-    "bluetooth-passkey" to SettingPresentation("Bluetooth passkey",
-        "Six-digit numeric PIN for Bluetooth pairing and authentication."),
-    "start-mode" to SettingPresentation("Start gear",
-        "Gear selected automatically when stopping. Off leaves the current gear selected.", "gear"),
-    "auto-gear-cadence" to SettingPresentation("Auto-shift cadence",
-        "Target pedaling cadence for automatic gear changes.", "rpm"),
-    "switch-mode" to SettingPresentation("Switch operation mode",
-        "Switch control function: shifting or motor assist mode."),
-    "switch-a-function" to SettingPresentation("Switch A function",
-        "Button assignment for control channel A."),
-    "switch-b-function" to SettingPresentation("Switch B function",
-        "Button assignment for control channel B."),
-    "switch-c-function" to SettingPresentation("Switch C function",
-        "Button assignment for control channel C."),
-    "switch-s-function" to SettingPresentation("Switch S function",
-        "Button assignment for control channel S."),
 )

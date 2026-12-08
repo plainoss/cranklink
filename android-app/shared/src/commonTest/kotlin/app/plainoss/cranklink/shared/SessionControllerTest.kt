@@ -283,27 +283,79 @@ class SessionControllerTest {
 
     @Test
     fun modernTorqueUsesOnlyVerifiedFactoryTablesAndModeSubsets() {
-        val modern = TuningRules.parseIdentity(fixture().withIdentity("model_series", JsonPrimitive(0x35))
-            .withIdentity("settings_model", JsonPrimitive("ep801"))["identity"]!!.jsonObject)
-        for ((maximum, eco, boost) in listOf(Triple("85", "70", "34"), Triple("50", "43", "27"))) {
-            val bounds = mapOf("torque-minimum" to "20", "torque-maximum" to maximum)
-            TuningRules.validateCombination(modern, bounds, mapOf("profile1.eco.torque" to eco, "profile1.boost.torque" to boost))
+        val raw = JsonArray(listOf(
+            schema("profile1.eco.torque", 20, 85),
+            schema("profile1.trail.torque", 20, 85),
+            schema("profile1.boost.torque", 20, 85),
+        ))
+        for ((maximum, eco, boost) in listOf(Triple(85, "70", "34"), Triple(50, "43", "27"))) {
+            val bounds = buildJsonObject { put("torque_minimum", 20); put("torque_maximum", maximum) }
+            val byName = TuningRules.parseSchema(raw, "ep801", bounds).associateBy { it.name }
+            assertEquals(eco, TuningRules.validate(byName.getValue("profile1.eco.torque"), eco))
+            assertEquals(boost, TuningRules.validate(byName.getValue("profile1.boost.torque"), boost))
             assertFailsWith<IllegalArgumentException> {
-                TuningRules.validateCombination(modern, bounds, mapOf("profile1.eco.torque" to maximum))
+                TuningRules.validate(byName.getValue("profile1.eco.torque"), maximum.toString())
             }
             assertFailsWith<IllegalArgumentException> {
-                TuningRules.validateCombination(modern, bounds, mapOf("profile1.boost.torque" to "20"))
+                TuningRules.validate(byName.getValue("profile1.boost.torque"), "20")
             }
         }
-        for ((minimum, maximum, value) in listOf(Triple("25", "80", "49"), Triple("20", "80", "27"), Triple("20", "100", "56"))) {
-            assertFailsWith<IllegalStateException> {
-                TuningRules.validateCombination(modern, mapOf("torque-minimum" to minimum, "torque-maximum" to maximum),
-                    mapOf("profile1.trail.torque" to value))
-            }
+        for ((minimum, maximum) in listOf(25 to 80, 20 to 80, 20 to 100)) {
+            val bounds = buildJsonObject { put("torque_minimum", minimum); put("torque_maximum", maximum) }
+            val parsed = TuningRules.parseSchema(raw, "ep801", bounds)
+            assertTrue(parsed.all { !it.writable && it.choices.isEmpty() })
         }
         val legacy = TuningRules.parseIdentity(fixture()["identity"]!!.jsonObject)
         TuningRules.validateCombination(legacy, mapOf("torque-minimum" to "25", "torque-maximum" to "80"),
             mapOf("profile1.trail.torque" to "49"))
+    }
+
+    @Test
+    fun region3Enforces400WMaximumPowerLimitDuringStageAndPreview() = runTest {
+        val backend = FakeBackend(fixture(
+            extraSchema = listOf(
+                schema("max-power.eco", 100, 600),
+                schema("max-power.trail", 100, 600),
+                schema("max-power.boost", 100, 600),
+            ),
+            extraValues = mapOf(
+                "destination" to "0",
+                "max-power.eco" to "250",
+                "max-power.trail" to "400",
+                "max-power.boost" to "500",
+            ),
+        ))
+        val controller = SessionController(backend)
+        controller.connect()
+
+        // Choosing Region 3 while boost power is 500 W must fail in preview and stage.
+        val previewError = controller.preview("destination", "3").exceptionOrNull()
+        assertNotNull(previewError)
+        assertTrue(previewError.message.orEmpty().contains("400 W"))
+        controller.stage("destination", "3")
+        assertTrue(controller.state.value.staged.isEmpty())
+        assertTrue(controller.state.value.error.orEmpty().contains("400 W"))
+
+        // Lowering boost power to 400 W allows staging Region 3.
+        controller.stage("max-power.boost", "400")
+        controller.stage("destination", "3")
+        assertEquals(mapOf("max-power.boost" to "400", "destination" to "3"), controller.state.value.staged)
+        assertEquals(null, controller.state.value.error)
+
+        // Raising any max-power.* above 400 W while Region 3 is active is refused.
+        controller.stage("max-power.trail", "450")
+        assertFalse("max-power.trail" in controller.state.value.staged)
+        assertTrue(controller.state.value.error.orEmpty().contains("400 W"))
+
+        // Committing with max-power.boost = 400 W and destination = 3 succeeds.
+        controller.commit()
+        assertEquals("3", controller.state.value.values["destination"])
+        assertEquals("400", controller.state.value.values["max-power.boost"])
+
+        // When Region 3 is already live on the bike, raising max-power.eco above 400 W is rejected.
+        controller.stage("max-power.eco", "450")
+        assertTrue(controller.state.value.staged.isEmpty())
+        assertTrue(controller.state.value.error.orEmpty().contains("400 W"))
     }
 
     @Test
@@ -920,6 +972,69 @@ class SessionControllerTest {
     }
 
     @Test
+    fun revertingAssistPatternPresetCleansUpOrphanedAutoStagedLevels() = runTest {
+        val specs = listOf(
+            schema("lamp", 0, 1, choices = listOf(0, 1)),
+            schema("tire-circumference", 2000, 2400),
+            schema("mounting-angle", 0, 45),
+            schema("assist-pattern", 2, 4, choices = listOf(2, 3, 4)),
+            schema("boost-level", 0, 2, choices = listOf(0, 1, 2)),
+            schema("trail-level", 0, 2, choices = listOf(0, 1, 2)),
+        )
+        // Bike starts in Custom (4) with Boost=0, Trail=2.
+        val customValues = mapOf(
+            "lamp" to "0", "tire-circumference" to "2280", "mounting-angle" to "0",
+            "assist-pattern" to "4", "boost-level" to "0", "trail-level" to "2",
+        )
+        val customSnapshot = fixture()
+            .withIdentity("model_series", JsonPrimitive(0x12))
+            .withIdentity("model_name", JsonPrimitive("DU-E8000"))
+            .withIdentity("settings_model", JsonPrimitive("e8000"))
+            .withIdentity("dcas_version", JsonPrimitive("4.8.0.0"))
+            .withSnapshotValues(customValues.mapValues { buildJsonObject { put("value", it.value) } })
+            .let { JsonObject(it + ("schema" to JsonArray(specs))) }
+        val controller = SessionController(FakeBackend(customSnapshot))
+        controller.connect()
+
+        // Stage Explorer (3) -> auto-stages boost=1, trail=1; reverting back to Custom (4) clears all three.
+        controller.stage("assist-pattern", "3")
+        assertEquals(mapOf("assist-pattern" to "3", "boost-level" to "1", "trail-level" to "1"), controller.state.value.staged)
+        controller.stage("assist-pattern", "4")
+        assertTrue(controller.state.value.staged.isEmpty())
+
+        // Stage Dynamic (2) -> auto-stages boost=2, trail=0; switching to Explorer (3) then reverting to Custom (4) clears all three.
+        controller.stage("assist-pattern", "2")
+        assertEquals(mapOf("assist-pattern" to "2", "boost-level" to "2", "trail-level" to "0"), controller.state.value.staged)
+        controller.stage("assist-pattern", "3")
+        assertEquals(mapOf("assist-pattern" to "3", "boost-level" to "1", "trail-level" to "1"), controller.state.value.staged)
+        controller.stage("assist-pattern", "4")
+        assertTrue(controller.state.value.staged.isEmpty())
+
+        // Prior user-staged boost-level is preserved when trying a preset and reverting.
+        controller.stage("boost-level", "1")
+        assertEquals(mapOf("boost-level" to "1"), controller.state.value.staged)
+        controller.stage("assist-pattern", "2")
+        assertEquals(mapOf("assist-pattern" to "2", "boost-level" to "2", "trail-level" to "0"), controller.state.value.staged)
+        controller.stage("assist-pattern", "4")
+        assertEquals(mapOf("boost-level" to "1"), controller.state.value.staged)
+
+        // Bike starting on Dynamic (2) with custom ratios: staging Explorer (3) then reverting to Dynamic (2) clears all staged edits.
+        val customRatioValues = customValues + mapOf(
+            "assist-pattern" to "2",
+            "boost-level" to "custom (230%)",
+            "trail-level" to "custom (100%)",
+        )
+        val ratioSnapshot = customSnapshot
+            .withSnapshotValues(customRatioValues.mapValues { buildJsonObject { put("value", it.value) } })
+        val ratioController = SessionController(FakeBackend(ratioSnapshot))
+        ratioController.connect()
+        ratioController.stage("assist-pattern", "3")
+        assertEquals(mapOf("assist-pattern" to "3", "boost-level" to "1", "trail-level" to "1"), ratioController.state.value.staged)
+        ratioController.stage("assist-pattern", "2")
+        assertTrue(ratioController.state.value.staged.isEmpty())
+    }
+
+    @Test
     fun e8000NormalBleLocksRegulationWritesFrom490WhileKeepingAssistWritableAndCustomRatiosRestorable() = runTest {
         assertTrue(e8000AllowsNormalBleRegulationWrites("4.8.0.0"))
         assertFalse(e8000AllowsNormalBleRegulationWrites("4.9.0.0"))
@@ -957,6 +1072,12 @@ class SessionControllerTest {
         assertFalse(byName.getValue("destination").writable)
         assertFalse(byName.getValue("tire-circumference").writable)
         assertFalse(byName.getValue("lamp").writable)
+        assertTrue(byName.getValue("destination").readOnlyReason.orEmpty().let { it.contains("4.9.0 or newer") && it.contains("SM-PCE02") })
+        assertTrue(byName.getValue("tire-circumference").readOnlyReason.orEmpty().let { it.contains("4.9.0 or newer") && it.contains("SM-PCE02") })
+        assertTrue(byName.getValue("lamp").readOnlyReason.orEmpty().contains("SM-PCE02"))
+        assertEquals(null, byName.getValue("assist-pattern").readOnlyReason)
+        val supportNote = e8000BluetoothSupportNote(controller.state.value.identity!!)
+        assertTrue(supportNote.orEmpty().contains("4.9.0 or newer") && supportNote.orEmpty().contains("SM-PCE02"))
         assertTrue(byName.getValue("assist-pattern").writable)
         assertTrue(byName.getValue("boost-level").writable)
         assertTrue(byName.getValue("trail-level").writable)
@@ -993,7 +1114,12 @@ class SessionControllerTest {
         val legacyByName = legacyController.state.value.settings.associateBy { it.name }
         assertTrue(legacyByName.getValue("destination").writable)
         assertTrue(legacyByName.getValue("tire-circumference").writable)
+        assertEquals(null, legacyByName.getValue("destination").readOnlyReason)
         assertFalse(legacyByName.getValue("lamp").writable)
+        assertTrue(legacyByName.getValue("lamp").readOnlyReason.orEmpty().contains("SM-PCE02"))
+        val legacyNote = e8000BluetoothSupportNote(legacyController.state.value.identity!!)
+        assertTrue(legacyNote.orEmpty().contains("Region, wheel circumference, and assist tuning can be saved over Bluetooth"))
+        assertTrue(legacyNote.orEmpty().contains("SM-PCE02"))
 
         // Unavailable boost/trail levels must not be auto-staged when changing assist-pattern.
         val availableValues = mapOf(
@@ -1090,6 +1216,7 @@ class SessionControllerTest {
         assertEquals(null, usbController.state.value.bluetoothLockReason("destination"))
         assertEquals(null, usbController.state.value.bluetoothLockReason("tire-circumference"))
         assertEquals(null, usbController.state.value.bluetoothLockReason("lamp"))
+        assertEquals(null, e8000BluetoothSupportNote(usbController.state.value.identity!!))
         usbController.stage("destination", "0")
         usbController.stage("tire-circumference", "2200")
         usbController.stage("lamp", "1")
@@ -1101,6 +1228,17 @@ class SessionControllerTest {
         assertEquals("1", usbController.state.value.values["lamp"])
         usbController.disconnect()
         assertFalse(usbController.state.value.restartBike)
+    }
+
+    @Test
+    fun connectForwardsGatewayNameAndNormalRoutingFallbackToBackend() = runTest {
+        val backend = FakeBackend(fixture().withIdentity("master_routing", JsonPrimitive(false)))
+        val controller = SessionController(backend)
+        controller.connect(master = false, gatewayName = "SC-E7000")
+        val request = backend.requests.single()
+        assertEquals("connect", request.string("op"))
+        assertEquals("false", request.string("master"))
+        assertEquals("SC-E7000", request.string("gateway_name"))
     }
 }
 

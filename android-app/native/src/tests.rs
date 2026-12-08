@@ -36,6 +36,7 @@ fn dispatch_cannot_represent_firmware_usb_di2_or_raw_commands() {
         r#"{"op":"connect","master":false}"#,
         r#"{"op":"connect","transport":"ble"}"#,
         r#"{"op":"connect","transport":"usb","master":false}"#,
+        r#"{"op":"connect","master":true,"gateway_name":"SC-E7000"}"#,
         r#"{"op":"read","serial":"010203040506"}"#,
         r#"{"op":"commit","serial":"010203040506","changes":{"lamp":"1"}}"#,
         r#"{"op":"restore","serial":"010203040506","file":"test.backup.json"}"#,
@@ -49,8 +50,16 @@ fn dispatch_cannot_represent_firmware_usb_di2_or_raw_commands() {
         Request::Connect {
             master: true,
             transport: TransportKind::Ble,
-            ..
+            gateway_name: None,
         }
+    ));
+    assert!(matches!(
+        parse_request(r#"{"op":"connect","master":false,"gateway_name":"EW-EN100"}"#).unwrap(),
+        Request::Connect {
+            master: false,
+            transport: TransportKind::Ble,
+            gateway_name: Some(ref name),
+        } if name == "EW-EN100"
     ));
     assert!(matches!(
         parse_request(r#"{"op":"connect","transport":"usb"}"#).unwrap(),
@@ -624,4 +633,90 @@ fn native_build_rejects_all_firmware_requests() {
     ] {
         assert!(parse_request(request).is_err(), "native accepted {request}");
     }
+}
+
+#[test]
+fn gateway_routing_prefers_normal_for_e8000_e7000_and_en100_and_honors_user_fallback() {
+    let detection = |series| SystemDetection {
+        system: "steps",
+        master_series: series,
+        reason: "",
+        service_started: false,
+    };
+
+    // Normal-preferred master series (SC-E8000 0x12, SC-E7000 0x21, EW-EN100 0x22)
+    for series in [0x12, 0x21, 0x22] {
+        assert!(
+            !effective_master_routing(true, &detection(Some(series)), None),
+            "series 0x{series:02x} should prefer normal routing"
+        );
+    }
+
+    // EP800 (0x23) paired with normal-preferred gateway displays falls back to normal routing
+    for gateway in [
+        "SC-E7000",
+        "sc-e7000",
+        "SC-E7000-1A2B",
+        "EW-EN100",
+        "SC-E8000",
+    ] {
+        assert!(
+            !effective_master_routing(true, &detection(Some(0x23)), Some(gateway)),
+            "gateway {gateway} should prefer normal routing"
+        );
+    }
+
+    // Master-capable gateways (e.g. SC-EM800 on EP800/EP801) keep master routing when requested,
+    // and honor an explicit user normal-routing fallback (master = false).
+    for series in [0x23, 0x30, 0x35, 0x37] {
+        assert!(effective_master_routing(
+            true,
+            &detection(Some(series)),
+            Some("SC-EM800")
+        ));
+        assert!(!effective_master_routing(
+            false,
+            &detection(Some(series)),
+            Some("SC-EM800")
+        ));
+    }
+    assert!(effective_master_routing(true, &detection(None), None));
+    assert!(!effective_master_routing(false, &detection(None), None));
+}
+
+#[test]
+fn backup_list_sorts_by_timestamp_descending_across_serials() {
+    let directory = std::env::temp_dir().join(format!(
+        "cranklink-backup-sort-test-{}-{}",
+        std::process::id(),
+        BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let files = [
+        // Higher serial lexicographically, but OLDER timestamp:
+        "backup-FFEEDDCCBBAA-1700000001000-000001.001.backup.json",
+        // Lower serial lexicographically, but NEWER timestamp:
+        "backup-010203040506-1700000005000-000002.001.backup.json",
+        // Same timestamp as above, higher batch index:
+        "backup-010203040506-1700000005000-000002.002.backup.json",
+        // Middle timestamp, shorter digit count edge case:
+        "backup-999999999999-999999999999-000000.001.backup.json",
+        // Newest timestamp:
+        "backup-000000000001-1700000009000-000000.001.backup.json",
+    ];
+    for file in files {
+        std::fs::write(directory.join(file), b"{}").unwrap();
+    }
+    let listed = list_backups(&directory).unwrap();
+    assert_eq!(
+        listed,
+        vec![
+            "backup-000000000001-1700000009000-000000.001.backup.json",
+            "backup-010203040506-1700000005000-000002.002.backup.json",
+            "backup-010203040506-1700000005000-000002.001.backup.json",
+            "backup-FFEEDDCCBBAA-1700000001000-000001.001.backup.json",
+            "backup-999999999999-999999999999-000000.001.backup.json",
+        ]
+    );
+    std::fs::remove_dir_all(directory).unwrap();
 }

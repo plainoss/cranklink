@@ -24,10 +24,21 @@ class SessionController(private val backend: AppBackend) {
     private val operation = Mutex()
     /** A region change staged only because the assist speed needed it, and the region staged before it. */
     private var autoRegion: AutoRegion? = null
+    /** Boost/trail level changes staged only because an assist-pattern preset needed them, and what was staged before. */
+    private var autoAssistLevels: AutoAssistLevels? = null
 
     private data class AutoRegion(val before: String?, val staged: String?)
+    private data class AutoAssistLevels(
+        val pattern: Int,
+        val boostTracked: Boolean,
+        val boostBefore: String?,
+        val boostStaged: String?,
+        val trailTracked: Boolean,
+        val trailBefore: String?,
+        val trailStaged: String?,
+    )
 
-    suspend fun connect(master: Boolean = true, transport: String = "ble") = operation.withLock {
+    suspend fun connect(master: Boolean = true, transport: String = "ble", gatewayName: String? = null) = operation.withLock {
         if (state.value.phase != AppPhase.Disconnected) return@withLock
         val isUsb = transport == "usb"
         mutableState.value = state.value.copy(phase = AppPhase.Connecting, error = null, restartBike = false,
@@ -37,6 +48,7 @@ class SessionController(private val backend: AppBackend) {
                 put("op", "connect")
                 put("master", if (isUsb) false else master)
                 if (isUsb) put("transport", "usb")
+                else if (!gatewayName.isNullOrBlank()) put("gateway_name", gatewayName)
             })
             applySnapshot(result, expected = null, status = "Connected. Review changes before saving them to the bike.")
         } catch (error: Throwable) {
@@ -59,7 +71,7 @@ class SessionController(private val backend: AppBackend) {
         }
     }
 
-    private fun lockedOverBluetooth(identity: MotorIdentity, settingName: String, label: String): String {
+    private fun bluetoothReadOnlyReason(identity: MotorIdentity, settingName: String, label: String): String {
         val isE8000 = identity.modelSlug in setOf("e8000", "e8000-pre41")
         if (isE8000 && settingName in setOf("destination", "tire-circumference")) {
             val reason = TuningRules.parseFirmwareVersion(identity.dcasVersion)
@@ -87,6 +99,7 @@ class SessionController(private val backend: AppBackend) {
         try {
             val plan = plan(current, current.identity, name, value)
             autoRegion = plan.auto
+            autoAssistLevels = plan.autoLevels
             val changes = plan.changes
             val summary = if (changes.isEmpty()) "No pending changes." else "${changeCount(changes.size)} ready for review."
             mutableState.value = current.copy(staged = changes, error = null,
@@ -109,19 +122,21 @@ class SessionController(private val backend: AppBackend) {
         return runCatching { plan(current, identity, name, value).note }
     }
 
-    private class StagePlan(val changes: Map<String, String>, val auto: AutoRegion?, val note: String?)
+    private class StagePlan(
+        val changes: Map<String, String>,
+        val auto: AutoRegion?,
+        val autoLevels: AutoAssistLevels?,
+        val note: String?,
+    )
 
     private fun plan(current: AppState, identity: MotorIdentity, name: String, value: String): StagePlan {
         require(TuningRules.allowedName(name)) { "This setting is not available in the STEPS app." }
         val setting = current.settings.singleOrNull { it.name == name }
             ?: error("This setting is not supported by the connected motor.")
-        require(identity.masterRouting || !requiresMasterRouting(identity, name)) {
-            lockedOverBluetooth(identity, name, setting.label)
-        }
         require(name !in current.unavailable && name in current.values) { "Read this setting from the bike before changing it." }
         // Restoring the bike's own value removes the change without validating it:
         // undo must work even when that value is outside the writable range.
-        val normalized = if (sameValue(setting, current.values[name], value)) value else TuningRules.validate(setting, value)
+        val normalized = if (setting.writable && sameValue(setting, current.values[name], value)) value else TuningRules.validate(setting, value)
         val changes = current.staged.toMutableMap()
         fun put(key: String, next: String) {
             val spec = current.settings.single { it.name == key }
@@ -133,6 +148,12 @@ class SessionController(private val backend: AppBackend) {
             "destination" in current.values && "speed-limit" in current.values
         // Forget an automatic region change the user has since replaced.
         var auto = autoRegion?.takeIf { changes["destination"] == it.staged }
+        // Forget automatic boost/trail changes once the preset or levels are modified manually.
+        var autoLevels = autoAssistLevels?.takeIf {
+            changes["assist-pattern"] == it.pattern.toString() &&
+                (!it.boostTracked || changes["boost-level"] == it.boostStaged) &&
+                (!it.trailTracked || changes["trail-level"] == it.trailStaged)
+        }
         var note: String? = null
         if (linked && name == "speed-limit") {
             // Recompute from the user's own region choice, so undoing the speed
@@ -174,15 +195,42 @@ class SessionController(private val backend: AppBackend) {
             fun canAutoStage(key: String): Boolean =
                 key in current.values && key !in current.unavailable && current.settings.any { it.name == key && it.writable }
             if (name == "assist-pattern") {
-                val p = normalized.toIntOrNull()
-                if (p == 2) {
-                    if (canAutoStage("boost-level")) put("boost-level", "2")
-                    if (canAutoStage("trail-level")) put("trail-level", "0")
-                } else if (p == 3) {
-                    if (canAutoStage("boost-level")) put("boost-level", "1")
-                    if (canAutoStage("trail-level")) put("trail-level", "1")
+                val revertingAutoPreset = autoLevels != null && sameValue(setting, current.values[name], normalized)
+                autoLevels?.let { prev ->
+                    if (prev.boostTracked && changes["boost-level"] == prev.boostStaged) {
+                        if (prev.boostBefore == null) changes.remove("boost-level") else changes["boost-level"] = prev.boostBefore
+                    }
+                    if (prev.trailTracked && changes["trail-level"] == prev.trailStaged) {
+                        if (prev.trailBefore == null) changes.remove("trail-level") else changes["trail-level"] = prev.trailBefore
+                    }
+                }
+                autoLevels = null
+                if (!revertingAutoPreset) {
+                    val p = normalized.toIntOrNull()
+                    if (p == 2 || p == 3) {
+                        val targetBoost = if (p == 2) "2" else "1"
+                        val targetTrail = if (p == 2) "0" else "1"
+                        val boostBefore = changes["boost-level"]
+                        val trailBefore = changes["trail-level"]
+                        val boostTracked = canAutoStage("boost-level").also { if (it) put("boost-level", targetBoost) }
+                        val trailTracked = canAutoStage("trail-level").also { if (it) put("trail-level", targetTrail) }
+                        val boostStaged = changes["boost-level"]
+                        val trailStaged = changes["trail-level"]
+                        if ((boostTracked && boostStaged != boostBefore) || (trailTracked && trailStaged != trailBefore)) {
+                            autoLevels = AutoAssistLevels(
+                                pattern = p,
+                                boostTracked = boostTracked,
+                                boostBefore = boostBefore,
+                                boostStaged = boostStaged,
+                                trailTracked = trailTracked,
+                                trailBefore = trailBefore,
+                                trailStaged = trailStaged,
+                            )
+                        }
+                    }
                 }
             } else if ((name == "boost-level" || name == "trail-level") && !sameValue(setting, current.values[name], normalized)) {
+                autoLevels = null
                 val currentPattern = (changes["assist-pattern"] ?: current.values["assist-pattern"])?.toIntOrNull()
                 if (currentPattern != 4 && canAutoStage("assist-pattern")) {
                     put("assist-pattern", "4")
@@ -191,12 +239,13 @@ class SessionController(private val backend: AppBackend) {
         }
         put(name, normalized)
         TuningRules.validateCombination(identity, current.values, changes)
-        return StagePlan(changes, auto, note)
+        return StagePlan(changes, auto, autoLevels, note)
     }
 
     fun discard() {
         if (state.value.phase != AppPhase.Ready) return
         autoRegion = null
+        autoAssistLevels = null
         mutableState.value = state.value.copy(staged = emptyMap(), error = null, status = "Pending changes discarded.")
     }
 
@@ -258,6 +307,7 @@ class SessionController(private val backend: AppBackend) {
                 }
             }
             autoRegion = null
+            autoAssistLevels = null
             mutableState.value = parsed.copy(status = "${changeCount(ordered.size)} saved and verified. Previous values are backed up.")
         } catch (error: Throwable) {
             // Lead with what the stopped batch left on the bike, as the web app does.
@@ -311,10 +361,14 @@ class SessionController(private val backend: AppBackend) {
                     else "Disconnecting from the motor and Bluetooth…")
             try {
                 val result = execute("disconnect")
+                autoRegion = null
+                autoAssistLevels = null
                 mutableState.value = AppState(backups = parseBackups(result) ?: state.value.backups,
                     status = "Disconnected.", restartBike = restartBike)
             } catch (error: Throwable) {
                 val backups = state.value.backups
+                autoRegion = null
+                autoAssistLevels = null
                 mutableState.value = AppState(backups = backups, error = error.message ?: "Disconnect failed.",
                     status = "Could not confirm the motor disconnected. Check the bike before reconnecting.",
                     restartBike = restartBike)
@@ -338,6 +392,8 @@ class SessionController(private val backend: AppBackend) {
 
     private suspend fun failUncertain(error: Throwable, status: String) {
         val oldBackups = state.value.backups
+        autoRegion = null
+        autoAssistLevels = null
         mutableState.value = AppState(backups = oldBackups, error = error.message ?: "The operation failed.", status = status,
             restartBike = state.value.identity?.let { !it.isUsb && it.masterRouting } == true)
         // Cancellation invalidates the live state, but must not skip releasing
@@ -364,6 +420,7 @@ class SessionController(private val backend: AppBackend) {
 
     private fun applySnapshot(result: JsonObject, expected: MotorIdentity?, status: String) {
         autoRegion = null
+        autoAssistLevels = null
         mutableState.value = parseSnapshot(result, expected).copy(status = status)
     }
 
@@ -374,7 +431,10 @@ class SessionController(private val backend: AppBackend) {
         val settings = TuningRules.parseSchema(result["schema"] as? JsonArray ?: error("Missing motor settings schema."),
             identity.modelSlug, result["constraints"] as? JsonObject).map { setting ->
             if (!identity.masterRouting && requiresMasterRouting(identity, setting.name)) {
-                setting.copy(writable = false)
+                setting.copy(
+                    writable = false,
+                    readOnlyReason = bluetoothReadOnlyReason(identity, setting.name, setting.label),
+                )
             } else {
                 setting
             }
@@ -450,4 +510,25 @@ fun AppState.reachableSpeedMax(): Double? {
     if (region.writable) return TuningRules.maxRegionSpeed(model, region.choices)
     val selected = (staged["destination"] ?: values["destination"])?.toDoubleOrNull()?.toInt() ?: return null
     return TuningRules.speedRange(model, selected)?.endInclusive
+}
+
+/**
+ * Rider-facing explanation of which DU-E8000 / DU-E8080 settings can be saved over Bluetooth
+ * versus a wired SM-PCE02 USB connection, matching the web app's E8000 guidance banner.
+ */
+fun e8000BluetoothSupportNote(identity: MotorIdentity): String? {
+    if (identity.isUsb || identity.masterRouting) return null
+    return when (identity.modelSlug) {
+        "e8000" -> {
+            val base = "Use Region & assist speed to select Europe (25 km/h) or United States (32 km/h). This changes the market region; an independent speed slider is not available."
+            if (e8000AllowsNormalBleRegulationWrites(identity.dcasVersion)) {
+                "$base Region, wheel circumference, and assist tuning can be saved over Bluetooth; lamp settings require a wired SM-PCE02 USB adapter via USB-C OTG."
+            } else {
+                "$base On firmware 4.9.0 or newer, region, wheel circumference, and lamp settings require a wired SM-PCE02 USB adapter via USB-C OTG; assist tuning can still be saved over Bluetooth."
+            }
+        }
+        "e8000-pre41" ->
+            "This firmware supports wheel circumference, mounting angle, and lamp settings. Region-based assist-speed selection requires firmware 4.1.0 or later. Wheel circumference can be saved over Bluetooth; lamp settings require a wired SM-PCE02 USB adapter via USB-C OTG."
+        else -> null
+    }
 }
