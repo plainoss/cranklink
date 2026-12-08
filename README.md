@@ -269,7 +269,7 @@ For bootloader research on a working, powered EP800-CRG, `firmware dump-bootload
 - [Firmware patcher](docs/ep800-speed-limit-patcher.md): create and check supported motor images offline with `tools/patch_motor_speed.py`.
 - [DU-E8000 BLE gate patcher](docs/e8000-ble-gate-patcher.md): experimental offline `DUE8000-D 4.10.0` display-slot gate patcher (`tools/patch_e8000_ble_gate.py`).
 - [Firmware simulator](docs/firmware-simulator.md): offline firmware tests, `sim.py resident` bootloader regressions, and hash-verified [Di2 firmware acquisition](docs/firmware-simulator.md#di2-research-inputs).
-- [EP800 D4.2.0 firmware architecture](docs/firmware-d420-architecture.md): memory layout, flash journal, packet queues and protocol state machines.
+- [EP800 D4.2.0 protocol architecture](docs/firmware-d420-architecture.md): dual-MCU overview, command persistence, assist profiles, storage model, packet queues, and legacy authentication.
 - [CLI releases](docs/cli-releases.md): how the rolling and versioned CLI builds are published.
 - [Web app development](web-instrument/README.md): build, test, deploy.
 - [Project website](site/README.md): Astro site development, [Cloudflare hosting and CI](docs/project-site.md).

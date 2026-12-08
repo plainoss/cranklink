@@ -26,7 +26,7 @@ APP_PROOF = bytes.fromhex('02e1b6c78c19964a801c0bbf1c6cc7cea8')
 
 
 def generate_challenge_nonce(identity: bytes, sequence: int) -> bytes:
-    """Generate 16-byte challenge nonce matching D4.2.0 stock algorithm at 0x2F214.
+    """Generate 16-byte challenge nonce matching D4.2.0 challenge construction.
 
     Combines 6 component identity bytes with wrapping 16-bit sequence counter.
     """

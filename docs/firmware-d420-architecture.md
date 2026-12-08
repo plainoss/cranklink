@@ -1,156 +1,111 @@
-# Shimano STEPS DU-EP800 (D4.2.0) Firmware Architecture Reference
+# Shimano STEPS DU-EP800 (D4.2.0) Protocol Architecture Overview
 
 ## 1. Executive Summary
 
-This document specifies the technical architecture and operational mechanisms of the **Shimano STEPS DU-EP800 D4.2.0** application firmware. 
+This document summarizes the high-level protocol architecture and behavioral model of the **Shimano STEPS DU-EP800 (D4.2.0)** drive unit as observed on the E-TUBE bus and exercised by Cranklink's client and offline test harness.
 
-The motor drive unit runs two coordinated microcontrollers:
-- **D Application Processor**: An ARM Cortex-M microcontroller executing Thumb-2 machine code. It acts as the master communication gateway, handling the physical wire protocol (E-TUBE bus over CAN/UART), node registration, setting persistence, packet fragmentation, and user assist configuration.
+The drive unit runs two coordinated microcontrollers:
+- **D Application Processor**: An ARM Cortex-M communication microcontroller executing Thumb code. It acts as the E-TUBE bus node for the drive unit (bus identity `23/00`: series `0x23`, unit `0x00`), handling packet framing, node registration, PC-link session state, authentication, setting validation and persistence, and assist profile configuration.
 - **M Motor Inverter Processor**: A motor-control microcontroller (Renesas RX24T family) dedicated to three-phase BLDC PWM generation, field-oriented control (FOC), and low-level torque sensing.
 
 ---
 
-## 2. Memory Architecture & Address Mapping
+## 2. Bus Identity & High-Level Responsibilities
 
-The D processor executes from an internal flash address space mapped starting at `0x00010000`:
+On the E-TUBE bus, the DU-EP800 / DU-EP800-CRG reports:
+- **Series / Unit Identity**: `23/00` (series `0x23`, unit `0x00`, bus role = Drive Unit).
+- **Product Attributes (`16/7C`)**: 7-byte product discriminator distinguishing standard (`"00\0\0\0\0\0"`) and cargo (`"00-CRG\0"`) variants.
+- **Version Queries (`01/2C`, `01/84`)**: Reports both the D application version (e.g. `4.2.0.0`) and the paired M compatibility version.
 
-```
-+------------------------------------------------------------------------+
-| 0x00010000 - 0x0004F000 : Flash ROM (252 KiB Image)                    |
-|   - 0x00010040 : Exception Vector Table & Reset Entry                 |
-|   - 0x00010DC0 : Command Translation / 3-Byte Lookup Table            |
-|   - 0x00011BFC : Group 1 Dispatch Jump Table                          |
-|   - 0x00019380 : Central Ingress Dispatcher Entry                     |
-|   - 0x0001B7C0 : Setting & Configuration Dispatcher                    |
-|   - 0x0001E998 : Main Event Scheduler                                |
-|   - 0x00022D48 : Wire Transport & Packet Ingress Frame Handler        |
-+------------------------------------------------------------------------+
-| 0x20000000 - 0x20010000 : Internal SRAM (64 KiB)                       |
-|   - 0x2000049A : Series ID (0x25 for EP800)                           |
-|   - 0x2000049E : Bus Role ID (0x01 = Drive Unit)                      |
-|   - 0x200020E4 : Group 1 Query Cache                                  |
-|   - 0x200023CC : Active Role Slots / Connected Peer Table             |
-|   - 0x200023EA : Current Bus Master / Owner Node                      |
-|   - 0x200026B4 : Outgoing Wire Reply Buffer                           |
-|   - 0x2000273C : Authentication Challenge Nonce Output Buffer          |
-|   - 0x20002C40 : Authentication Challenge 16-bit Sequence Counter     |
-|   - 0x20002C7C : Staged Max Power Ceiling (Watts)                     |
-|   - 0x20002D42 : Active Assist Mode (0=Off, 1=Eco, 2=Trail, 3=Boost)  |
-|   - 0x20002D5A : Authentication State Flag                            |
-|   - 0x20002D7B : Ingress Primary Lane Occupancy Counter (Max 15)      |
-|   - 0x20002D7F : Ingress Secondary Lane Occupancy Counter (Max 5)     |
-|   - 0x20002DB8 : Pending Flash Commit Request Flag                    |
-|   - 0x20002DCC : Staged Lamp Output State                             |
-|   - 0x20002E05 : Staged Profile Selector (0=Profile 1, 1=Profile 2)   |
-|   - 0x20002E0B : Staged Assist Setting Selector                       |
-|   - 0x20002E0C : Staged Assist Operation (0=Stage, 1=Reset Defaults)  |
-|   - 0x20002E0D : Staged Assist Multiplier                             |
-|   - 0x20002E0E : Staged Max Torque (Nm)                               |
-|   - 0x20002E0F : Staged Start Response Characteristic                 |
-|   - 0x20002E10 : Staged High-Cadence Cutoff Behavior                  |
-|   - 0x20002E2E : Flash Wear-Leveling Active Page Index                |
-|   - 0x20002E49 : M-Side Motor Version Cache (4.2.0)                   |
-|   - 0x20002EAD : Connection State Flag (1=Connected, 0=Idle)          |
-|   - 0x20009000 : Ingress Packet Buffer                                |
-+------------------------------------------------------------------------+
-| 0x40000000 - 0x40010000 : Peripherals & Hardware IO (UART, Timers, DMA)|
-+------------------------------------------------------------------------+
-| 0xE000E000 - 0xE0010000 : ARM Cortex-M System Control & NVIC           |
-+------------------------------------------------------------------------+
-```
+The D processor maintains runtime state for:
+- Connected peer slots and the active bus master/owner slot during PC-link sessions.
+- Session authentication state (legacy challenge-response authentication for protected OEM fields).
+- Cached configuration values hydrated from non-volatile storage on startup (assist profiles, market region, speed limit, wheel circumference, mounting angle, lamp output, and maintenance reminders).
+- Bounded ingress packet fragment queues and outgoing wire reply buffers.
 
 ---
 
-## 3. Communication Protocol & Dispatch Pipeline
+## 3. Communication Protocol & Command Persistence
 
-### 3.1. Packet Framing
+### 3.1. Packet Framing & Command Dispatch
 
-Packets arriving over the physical bus are framed into variable-length structures:
-- `byte 0`: Payload length.
-- `byte 1`: Target node role or broadcast address.
-- `byte 2`: Command Opcode (Key).
-- `byte 3..N`: Command parameters or payload.
+Packets arriving over the E-TUBE wire carry a length byte, routing/target slot header, command group and opcode bytes, and command-specific payload bytes:
+- Standard read (`GET`) and write (`SET`) commands are grouped by subsystem (for example, group `0x01` for universal unit identity, `0x16` and `0x17` for drive-unit configuration and limits, `0x32` for PC-link session lifecycle, `0x35` for front wheel circumference, and `0x48` for maintenance odometer/date settings).
+- The D processor validates the sender's bus role, active PC-link ownership, authentication level (for OEM-protected fields), and parameter bounds before applying any change.
 
-The key decoding logic is evaluated at entry `0x0001B7C0` as:
-$$\text{Key} = \text{packet}[0] \mid ((\text{packet}[1] \mathbin{\&} 0\text{xFE}) \ll 8)$$
+### 3.2. Per-Setting Persistence & Non-Atomic Batches
 
-### 3.2. Two-Stage Command Execution (Staging vs. Committing)
+Settings writes on the DU-EP800 are persisted **per command**, not via a client-driven atomic multi-setting transaction:
 
-Shimano E-TUBE employs an **atomic two-phase staging mechanism**:
-
-1. **Phase 1: In-Memory Staging (`0x16` Commands)**:
-   - When a tuning parameter (such as Eco assist multiplier or max torque) is modified, the value is written to temporary SRAM cells (`0x20002E0D..0x20002E11`).
-   - The motor immediately updates its runtime RAM tables so the user can feel the tuning change in real time.
-   - Flash memory is not modified in this phase, protecting the flash from premature write exhaustion.
-2. **Phase 2: Atomic Batch Commit (`0x17` Command)**:
-   - Command `0x17` with operation `0x01` sets the flag at `ADDR_STAGED_COMMIT_REQUEST` (`0x20002DB8`).
-   - The background scheduler detects this flag during an idle frame and flushes the entire staging buffer into the flash wear-leveling journal in a single atomic transaction.
-   - If communication drops or power disconnects before `0x17` is acknowledged, the motor discards the staged SRAM values upon the next reboot.
-
-This two-phase pattern is leveraged across Cranklink's Web and CLI interfaces to provide atomic batch commits and zero-risk rollback.
+1. **Individual `SET` Execution**:
+   - Each `SET` command validates its payload, stages the corresponding non-volatile storage record, commits that record immediately, updates the runtime cache upon commit confirmation, and returns a status reply.
+   - Changing a setting requires no separate client-side commit packet before the value takes effect and persists.
+2. **Client-Side Sequential Execution & Backups**:
+   - Cranklink writes settings sequentially one command at a time: before each `SET`, it saves a backup of the current value, sends the `SET`, and confirms the result with a `GET` readback.
+   - `cranklink settings batch` (and staged multi-setting saves in the web and Android apps) is **not atomic** on the wire: each operation executes in order with its own pre-write backup. If a later write fails, earlier writes remain applied and can be reverted using their saved backups. See [Batch plans](settings.md#batch-plans) for ordering rules and recovery details.
 
 ---
 
-## 4. Assist Profiles & Tuning Engine
+## 4. Assist Profiles & Speed Limit Behavior
 
-The EP800 firmware stores **two complete independent user profiles** (Profile 1 and Profile 2).
+The DU-EP800 supports **two independent user assist profiles** (Profile 1 and Profile 2), selected via `assist-pattern` (`5` = Profile 1, `6` = Profile 2).
 
-### 4.1. Parameter Matrix per Assist Mode
+### 4.1. Assist Profile Parameters
 
-For each assist mode (ECO, TRAIL, BOOST), the firmware calculates assist assistance according to five core scalar parameters:
+For each profile and assist mode (ECO, TRAIL, BOOST), the drive unit exposes per-mode tuning parameters (`0x16/0xF8`) alongside profile display labels and power/torque limits:
 
-| Parameter | Address | Range | Function |
-| :--- | :--- | :--- | :--- |
-| **Assist Multiplier** | `0x20002E0D` | 1 – 10 | Proportion of motor torque added per unit of rider pedal torque. |
-| **Max Torque** | `0x20002E0E` | 20 – 85 Nm | Absolute torque ceiling enforced on the motor shaft. |
-| **Start Response** | `0x20002E0F` | 1 – 5 | Ramp-up rate (milliseconds to peak torque upon initial crank movement). |
-| **Cadence Cutoff** | `0x20002E10` | 1 – 3 | Tapering curve above 90 RPM (steep drop vs. sustained high-cadence power). |
-| **Max Power Mode** | `0x20002E12` | 1 – 3 | Electrical wattage limit (e.g., 250W continuous, 500W peak). |
+| Parameter | Range | Function |
+| :--- | :--- | :--- |
+| **Max Torque** | 20 – 85 Nm | Maximum motor shaft torque ceiling for the mode (bounded by OEM min/max torque limits). |
+| **Assist Character** | 0 – 9 (raw index) | Scales motor torque contribution relative to rider pedal effort. |
+| **Start Assist** | 0 – 4 (raw index) | Controls how quickly assistance ramps up when pedaling begins. |
+| **Profile Display** | 0 or 1 | Display label style (`0` = ECO/NORMAL/HIGH, `1` = ECO/TRAIL/BOOST). |
+| **Max Power Ceiling** | Region-bounded (W) | Electrical power ceiling enforced per market region (OEM-protected). |
 
-### 4.2. Speed Limiter Implementation
+See [Settings](settings.md) for the authoritative field names, units, and per-model constraints.
 
-Speed limiting in the firmware is evaluated in the motor feedback loop:
-- The firmware computes wheel speed from cadence, rear wheel circumference (stored in millimeters at `0x20002CA0`), and tooth gear ratios (`front_teeth_set` and `queue_rear_teeth_pattern_reply`).
-- When calculated road speed approaches the regional speed limit ceiling (25.0 km/h in EU, 20.0 mph / 32.0 km/h in US, 24.0 km/h in JP):
-  - A proportional reduction curve attenuates the assist multiplier starting 1.5 km/h before the limit.
-  - At $\ge \text{ceiling}$, the assist multiplier is clamped strictly to zero.
+### 4.2. Speed Limiter Behavior
 
----
-
-## 5. Storage Engine: Wear-Leveling Flash Journal
-
-The D firmware does not store configuration at fixed flash addresses. Instead, it maintains a circular, wear-leveled journal:
-- Flash storage rotates across **three circular 6 KiB banks**.
-- Active page index is tracked in SRAM at `0x20002E2E`.
-- Each record entry contains a magic sync word, sequence counter, record ID, and 16-bit CRC.
-- **Compaction History Retention**: During bank compaction:
-  - Record `0x05`: retains up to **7 historical snapshots**.
-  - Record `0x06`: retains up to **3 historical snapshots**.
-  - Record `0x0A`: retains up to **7 historical snapshots**.
-  - All remaining 60 record types discard prior history and retain only their current active value.
-- If a journal page is corrupted or interrupted mid-write, the firmware marks the damaged block and rolls back to the previous intact checkpoint.
+Speed limiting is governed by the motor's configured market region (`destination`), speed-limit setting (`speed-limit`), and wheel circumference (`tire-circumference`):
+- The drive unit calculates road speed from rear wheel circumference (in millimeters) and drivetrain speed/cadence inputs.
+- Market regions constrain the valid speed-limit range (for example, 15–25 km/h for Europe, 19–32 km/h for United States; see [Market regions](settings.md#market-regions)).
+- As road speed approaches the active speed ceiling, assistance tapers smoothly before clamping to zero at or above the ceiling.
+- On startup, the saved speed-limit setting is clamped against the firmware's configured ceiling.
 
 ---
 
-## 6. Packet Admission & Security Infrastructure
+## 5. Non-Volatile Storage Model
 
-### 6.1. Dual-Lane Ingress Queue Admission
+Configuration records are stored in a circular, wear-leveled flash journal rather than at fixed flash offsets:
+- Storage rotates across **three circular 6 KiB banks** with an active page index tracking write progression.
+- Each stored record carries metadata and integrity checks so interrupted or corrupted entries can be detected.
+- **Compaction History Retention**: During bank rotation and compaction:
+  - Record `0x05` retains up to **7 historical snapshots**.
+  - Record `0x06` retains up to **3 historical snapshots**.
+  - Record `0x0A` retains up to **7 historical snapshots**.
+  - Remaining record types retain only their current active value.
+- If a journal entry is interrupted mid-write, the storage layer discards the incomplete entry and falls back to the previous intact record.
 
-The E-TUBE transport engine divides incoming packet fragments into two dedicated capacity lanes:
-- **Primary Lane (Lane A)**: Capacity of **15 fragments**, tracked at `0x20002D7B`.
-- **Secondary Lane (Lane B)**: Capacity of **5 fragments**, tracked at `0x20002D7F`.
+---
 
-Incoming packets are partitioned into 3-byte fragments based on payload size:
-- $\le 3$ bytes: 1 fragment
-- $4..6$ bytes: 2 fragments
-- $\ge 7$ bytes: 3 fragments
+## 6. Packet Admission & Legacy Authentication
 
-**Admission Invariant**: Admission requires capacity for the entire packet before accepting the first fragment:
-$$\text{count} + \text{fragments} \le \text{capacity}$$
-If the required fragments exceed remaining lane capacity, the entire packet is rejected atomically, preventing partial fragment deadlocks.
+### 6.1. Dual-Lane Ingress Fragment Admission
 
-### 6.2. Authentication Nonce Construction
+Incoming multi-byte bus packets are split into 3-byte transport fragments and admitted into two bounded ingress capacity lanes:
+- **Primary Lane**: Capacity of **15 fragments**.
+- **Secondary Lane**: Capacity of **5 fragments**.
 
-Authentication challenge nonces (16 bytes) are generated by combining six component identity bytes with a wrapping 16-bit sequence counter (at `0x20002C40`):
-- For even sequence values, a bit shift of 8 is applied; for odd sequence values, a shift of 0 is applied.
-- The 16-byte output buffer at `0x2000273C` is populated with eight 16-bit composite words generated via additive operations with bitwise inversions across the identity and counter values.
+Fragment count is determined by payload length:
+- 1–3 bytes: 1 fragment
+- 4–6 bytes: 2 fragments
+- 7–9 bytes: 3 fragments
+
+**Admission Invariant**: Capacity for all fragments of a packet is checked before accepting the first fragment (`count + fragments <= capacity`). If insufficient space remains, the entire packet is rejected rather than admitting a partial sequence.
+
+### 6.2. Legacy Authentication Challenge Construction
+
+Protected OEM writes on the DU-EP800 use Shimano's legacy challenge-response exchange (`16/D8` challenge request → `16/DA` 16-byte nonce → `16/E0` encrypted proof → `16/E2` receipt):
+- Challenge nonces (16 bytes) are derived deterministically from the component's six identity bytes and a wrapping 16-bit sequence counter.
+- Even sequence values apply an 8-bit shift while odd sequence values apply a 0-bit shift across eight 16-bit composite words combining identity bytes, bitwise inversions, and incrementing counter terms.
+- The client derives its AES key material from the component's six-byte DCAS serial number and returns the encrypted challenge response to unlock protected writes for the current session.

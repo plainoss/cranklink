@@ -20,17 +20,17 @@ import unittest
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import patch_motor_speed as patcher
-from patch_motor_speed import parse_speed_limit, MAX_SPEED_RAW
-from patch_ep800_speed import (
-    is_container,
+from patch_motor_speed import (
+    MAX_SPEED_RAW,
     analyze_flash_layout,
     decode_container,
     encode_container,
-    validate_dcas_header,
     encode_mov32,
     find_signatures,
+    is_container,
+    parse_speed_limit,
     patch_binary,
-    verify_flash_simulation,
+    validate_dcas_header,
     verify_in_emulator,
 )
 
@@ -134,12 +134,12 @@ class TestEp800SpeedPatcher(unittest.TestCase):
         with self.assertRaises(ValueError):
             patch_binary(data, 70000)
 
-    def test_flash_simulation(self):
+    def test_flash_analysis(self):
         if not self.d420_bin.exists():
             self.skipTest("Requires local D4.2.0 fixture")
         data = self.d420_bin.read_bytes()
         patched, _ = patch_binary(data, MAX_SPEED_RAW)
-        flash_res = verify_flash_simulation(patched)
+        flash_res = analyze_flash_layout(patched)
         self.assertEqual(flash_res["status"], "analyzed")
         self.assertFalse(flash_res["bootloader_executed"])
         self.assertEqual(flash_res["total_bytes"], len(data))
@@ -149,8 +149,8 @@ class TestEp800SpeedPatcher(unittest.TestCase):
         if not self.d420_bin.exists() or not self.gateway_bin.exists():
             self.skipTest("Requires local EP800 and SC-EM800 fixtures")
         data = self.d420_bin.read_bytes()
-        patched, info = patch_binary(data, MAX_SPEED_RAW)
-        res = verify_in_emulator(patched, MAX_SPEED_RAW, self.gateway_bin, info)
+        patched, _ = patch_binary(data, MAX_SPEED_RAW)
+        res = verify_in_emulator(patched, MAX_SPEED_RAW, self.gateway_bin)
         self.assertEqual(res["status"], "verified")
         self.assertTrue(res["emulated_motor_connected"])
         self.assertTrue(res["authenticated"])
@@ -182,8 +182,8 @@ class TestEp800SpeedPatcher(unittest.TestCase):
             with self.subTest(motor=name):
                 raw = path.read_bytes()
                 plain = decode_container(raw) if is_container(raw) else raw
-                patched, info = patch_binary(plain, MAX_SPEED_RAW)
-                res = verify_in_emulator(patched, MAX_SPEED_RAW, patch_info=info)
+                patched, _ = patch_binary(plain, MAX_SPEED_RAW)
+                res = verify_in_emulator(patched, MAX_SPEED_RAW)
                 self.assertEqual(res["status"], "partial")
                 self.assertEqual(res["boot_clamp"]["status"], "verified")
                 self.assertEqual(res["max_speed_limit_returned"], MAX_SPEED_RAW)
@@ -199,66 +199,67 @@ class TestEp800SpeedPatcher(unittest.TestCase):
         data = self.ep800_fixture()
         for ceiling in (1500, 2500, 6000):
             with self.subTest(ceiling=ceiling):
-                patched, info = patch_binary(data, ceiling)
-                result = verify_in_emulator(patched, ceiling, self.gateway_bin, info)
+                patched, _ = patch_binary(data, ceiling)
+                result = verify_in_emulator(patched, ceiling, self.gateway_bin)
                 self.assertEqual(result["status"], "verified")
                 self.assertEqual(result["tested_speed_limits"][-1]["speed_raw"], ceiling)
                 self.assertTrue(all(x["speed_raw"] <= ceiling for x in result["tested_speed_limits"]))
 
     def test_corrupt_boot_instruction_fails_verification(self):
         data = self.ep800_fixture()
-        patched, info = patch_binary(data)
+        patched, _ = patch_binary(data)
         damaged = bytearray(patched)
         offset = find_signatures(data)["boot_clamp_bhs"]
         damaged[offset:offset + 2] = bytes.fromhex("00de")  # udf #0
         with self.assertRaises((ValueError, RuntimeError)):
-            verify_in_emulator(bytes(damaged), 6000, self.gateway_bin, info)
+            verify_in_emulator(bytes(damaged), 6000, self.gateway_bin)
 
     def test_boot_clamp_bypass_fails_verification(self):
         data = self.ep800_fixture()
-        patched, info = patch_binary(data)
+        patched, _ = patch_binary(data)
         damaged = bytearray(patched)
         offset = find_signatures(data)["boot_clamp_bhs"]
         damaged[offset:offset + 2] = bytes.fromhex("00e0")
         with self.assertRaises((ValueError, RuntimeError)):
-            verify_in_emulator(bytes(damaged), 6000, self.gateway_bin, info)
+            verify_in_emulator(bytes(damaged), 6000, self.gateway_bin)
 
     def test_set_ceiling_bypass_fails_verification(self):
         data = self.ep800_fixture()
-        patched, info = patch_binary(data)
+        patched, _ = patch_binary(data)
         damaged = bytearray(patched)
         offset = find_signatures(data)["check_speed_bhs"]
         damaged[offset:offset + 2] = bytes.fromhex("01e0")
         with self.assertRaises((ValueError, RuntimeError)):
-            verify_in_emulator(bytes(damaged), 6000, self.gateway_bin, info)
+            verify_in_emulator(bytes(damaged), 6000, self.gateway_bin)
 
     def test_zero_assist_thresholds_fail_verification(self):
         data = self.ep800_fixture()
-        patched, info = patch_binary(data)
+        patched, _ = patch_binary(data)
         from fw_sim.motor import Motor
         original = Motor.receive
 
         def zero_curve(machine, payload, source):
             replies = original(machine, payload, source)
             if payload[:2] == bytes.fromhex("16b0"):
-                machine.u.mem_write(0x200024b0, bytes(16))
+                machine.u.mem_write(machine.profile["assist_curve_ram"], bytes(16))
             return replies
 
         with patch.object(Motor, "receive", zero_curve):
             with self.assertRaisesRegex(RuntimeError, "Assist curve mismatch"):
-                verify_in_emulator(patched, 6000, self.gateway_bin, info)
+                verify_in_emulator(patched, 6000, self.gateway_bin)
 
     def test_missing_disk_commit_fails_verification(self):
         data = self.ep800_fixture()
-        patched, info = patch_binary(data)
+        patched, _ = patch_binary(data)
         from fw_sim.persistence import PersistentRecords
         with patch.object(PersistentRecords, "save", return_value=None):
             with self.assertRaises(FileNotFoundError):
-                verify_in_emulator(patched, 6000, self.gateway_bin, info)
+                verify_in_emulator(patched, 6000, self.gateway_bin)
 
     def test_reload_of_stale_speed_fails_verification(self):
         data = self.ep800_fixture()
-        patched, info = patch_binary(data)
+        patched, _ = patch_binary(data)
+        _, cache = patcher.boot_clamp_site(patched, find_signatures(patched))
         from fw_sim.persistence import PersistentRecords
         original = PersistentRecords.__init__
 
@@ -266,11 +267,11 @@ class TestEp800SpeedPatcher(unittest.TestCase):
             reloading = path is not None and Path(path).exists()
             original(storage, motor, path)
             if reloading:
-                motor.u.mem_write(0x2000047c, (2500).to_bytes(2, "little"))
+                motor.u.mem_write(cache, (2500).to_bytes(2, "little"))
 
         with patch.object(PersistentRecords, "__init__", stale_reload):
             with self.assertRaisesRegex(RuntimeError, "did not survive reload"):
-                verify_in_emulator(patched, 6000, self.gateway_bin, info)
+                verify_in_emulator(patched, 6000, self.gateway_bin)
 
 class PatcherInputTests(unittest.TestCase):
     """Run without private firmware, PyCryptodome, or Unicorn fixtures."""
@@ -396,10 +397,9 @@ class PatcherInputTests(unittest.TestCase):
                 analyze_flash_layout(bytes(damaged))
 
     def test_flash_analysis_explicitly_does_not_execute_bootloader(self):
-        for analyze in (analyze_flash_layout, verify_flash_simulation):
-            result = analyze(self.image())
-            self.assertEqual(result["status"], "analyzed")
-            self.assertFalse(result["bootloader_executed"])
+        result = analyze_flash_layout(self.image())
+        self.assertEqual(result["status"], "analyzed")
+        self.assertFalse(result["bootloader_executed"])
 
     def test_kmh_parser_never_guesses_raw_units(self):
         for value, raw in (("15", 1500), ("45.01", 4501), ("60", 6000), ("99.00", 9900)):
