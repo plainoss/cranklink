@@ -14,12 +14,20 @@ import type {
   SimulatorOptions,
   DeviceIdentity,
   SettingEntry,
+  ModernTorqueBounds,
   JournalSnapshot,
   InspectedFirmwareFile,
   OperationFailure,
   OperationKind,
 } from "../types.ts";
-import { enrichSchema, destinationForSpeed, destinationSpeedRange, settingAcceptsValue } from "../domain/schema.ts";
+import {
+  enrichSchema,
+  destinationForSpeed,
+  destinationSpeedRange,
+  parseModernTorqueBounds,
+  resolveModernTorqueMode,
+  settingAcceptsValue,
+} from "../domain/schema.ts";
 import { formatValue, formatSetting, isRegulatedSetting, listText, settingLabel, unwritableValues } from "../domain/settingFormat.ts";
 import { isFlashCritical, isLinkLost } from "../domain/errors.ts";
 import {
@@ -43,7 +51,7 @@ import {
 } from "./platform.ts";
 
 export interface TerminalHost {
-  run: (line: string) => Promise<{ code: number }>;
+  run: (line: string) => Promise<{ code: number; error?: string | null; uncertainOutcome?: boolean }>;
   files: {
     list: () => Array<{ path: string; size?: number }>;
     bytes: (path: string) => Uint8Array;
@@ -60,6 +68,10 @@ export interface TerminalHost {
   setPasskeyPrompt: (prompt: (signal: AbortSignal) => Promise<string | null>) => void;
   /** Registers how the host reports an unplug of the selected USB or serial adapter. */
   setAdapterDisconnectHandler?: (handler: (error: string) => void) => void;
+  /** Live 17/1C modern torque bounds query over the retained BLE session. */
+  queryTorqueBounds?: (modelSlug: string, slot?: number) => Promise<{ ok: boolean; data?: any; error?: string } | null>;
+  /** Pure-Rust domain query helper exported by WASM. */
+  queryDomain?: (request: Record<string, unknown>) => Promise<{ ok: boolean; data?: any; error?: string } | null>;
   simulator?: any;
   configureSimulator?: (opts: any) => void;
 }
@@ -86,6 +98,7 @@ export class SessionController {
   private pendingBluetoothSystem: ((value: "steps" | "di2" | null) => void) | null = null;
   private syncInProgress: Promise<DeviceIdentity | null> | null = null;
   private speedDestinationBeforeAuto: { staged: number | string | undefined } | null = null;
+  private assistPresetAutoStaged: { prevBoost: number | string | undefined; prevTrail: number | string | undefined } | null = null;
   /** An unplug of the selected adapter during an operation, and the failure shown when it came. */
   private adapterLoss: { error: string; failure: OperationFailure | null } | null = null;
   /** True while disconnect() runs; agent reviews are refused until it settles. */
@@ -122,6 +135,7 @@ export class SessionController {
       units: [],
       schema: [],
       liveValues: {},
+      torqueBounds: null,
       unavailableValues: {},
       stagedValues: {},
       firmware: {
@@ -179,11 +193,17 @@ export class SessionController {
   private fail(
     kind: OperationKind,
     err: unknown,
-    patch: Partial<InstrumentState> & { status?: (error: string) => string; settings?: string[] } = {},
+    patch: Partial<InstrumentState> & { status?: (error: string) => string; settings?: string[]; uncertainOutcome?: boolean } = {},
   ): void {
     const error = err instanceof Error ? err.message : String(err);
-    const { status, settings, ...rest } = patch;
-    const failure: OperationFailure = settings ? { kind, error, settings } : { kind, error };
+    const { status, settings, uncertainOutcome, ...rest } = patch;
+    const isUncertain = uncertainOutcome ?? Boolean((err as { uncertainOutcome?: unknown } | null)?.uncertainOutcome);
+    const failure: OperationFailure = {
+      kind,
+      error,
+      ...(settings ? { settings } : {}),
+      ...(isUncertain ? { uncertainOutcome: true } : {}),
+    };
     this.update({
       failure,
       // Sticky: an unrelated rejection (e.g. staging while offline) must not
@@ -344,7 +364,7 @@ export class SessionController {
       const echo = this.activeCapture?.echo ?? "";
       const done = Number(flashed[1]);
       const step = this.flashStep?.echo === echo ? this.flashStep : null;
-      // ble-pair writes DCAS, then RX, whose byte count starts again.
+      // ble-pair and wired-pair write DCAS, then RX, whose byte count starts again.
       chip = / firmware flash rx /.test(echo) || step?.chip === "RX" || (!!step && done < step.done) ? "RX" : "DCAS";
       this.flashStep = { echo, done, chip };
     }
@@ -360,7 +380,7 @@ export class SessionController {
 
   private async exec(
     commandLine: string,
-  ): Promise<{ code: number; stdout: string; stderr: string }> {
+  ): Promise<{ code: number; stdout: string; stderr: string; uncertainOutcome?: boolean }> {
     if (!this.terminal) {
       throw new Error("WASM host is not initialized.");
     }
@@ -378,7 +398,8 @@ export class SessionController {
         return {
           code: res.code,
           stdout: cleanStdout,
-          stderr: capture.stderr.trim(),
+          stderr: capture.stderr.trim() || res.error || "",
+          ...(res.uncertainOutcome ? { uncertainOutcome: true } : {}),
         };
       } finally {
         this.activeCapture = null;
@@ -668,8 +689,24 @@ export class SessionController {
       // Validate before replacing the old target's identity and values.
       if (!snapshot?.values || typeof snapshot.values !== "object" || Array.isArray(snapshot.values)) throw new Error("Component response lacks a valid settings snapshot.");
       this.speedDestinationBeforeAuto = null;
-      this.update({ identity, schema, stagedValues: {}, firmware: { ...this.state.firmware, dryRunPassed: false, dryRunSerial: null, lastFlashReceipt: null, lastCheck: null } });
+      this.assistPresetAutoStaged = null;
+      const keepDryRun = identity.isMotor
+        && this.state.firmware.dryRunPassed
+        && this.state.firmware.dryRunSerial === identity.serial
+        && this.state.firmware.lastCheck?.passed === true
+        && this.state.firmware.lastCheck.installed.dcas === identity.dcasVersion
+        && this.state.firmware.lastCheck.installed.rx === identity.rxVersion;
+      this.update({
+        identity,
+        schema,
+        stagedValues: {},
+        torqueBounds: null,
+        firmware: keepDryRun
+          ? { ...this.state.firmware, lastFlashReceipt: null }
+          : { ...this.state.firmware, dryRunPassed: false, dryRunSerial: null, lastFlashReceipt: null, lastCheck: null },
+      });
       this.applyParameterSnapshot(snapshot, identity);
+      await this.refreshTorqueBounds(transport, identity);
       this.refreshSnapshots();
       return identity;
     } catch (error) {
@@ -747,6 +784,7 @@ export class SessionController {
 
       const snapshot = this.extractLastJsonObject(readRes.stdout);
       const values = this.applyParameterSnapshot(snapshot, identity);
+      await this.refreshTorqueBounds(transport, identity);
       this.update({ linkLost: false });
       return values;
     } catch (err: any) {
@@ -774,8 +812,12 @@ export class SessionController {
     for (const [key, reason] of Object.entries<any>(snapshot.unavailable || {})) {
       unavailableValues[key] = String(reason);
     }
+    const torqueBounds = identity.isMotor && isModernModel(identity.modelSlug)
+      ? parseModernTorqueBounds(snapshot.constraints)
+      : null;
     this.update({
       liveValues,
+      torqueBounds,
       unavailableValues,
       ...(this.state.phase === "reading" ? {
         phase: "ready" as const,
@@ -783,6 +825,26 @@ export class SessionController {
       } : {}),
     });
     return liveValues;
+  }
+
+  /**
+   * Query live 17/1C torque bounds via WASM when `settings read` did not already embed `constraints`.
+   * Gracefully skips when running against mocks or older WASM packages without `query_torque_bounds`.
+   */
+  private async refreshTorqueBounds(transport: TransportType, identity: DeviceIdentity): Promise<void> {
+    if (!identity.isMotor || !isModernModel(identity.modelSlug)) return;
+    if (this.state.torqueBounds !== null) return;
+    if ((transport !== "ble" && transport !== "sim") || !this.terminal?.queryTorqueBounds) return;
+    try {
+      const response = await this.terminal.queryTorqueBounds(identity.modelSlug, identity.slot);
+      if (!sameComponent(this.state.identity, identity)) return;
+      if (response?.ok && response.data) {
+        const parsed = parseModernTorqueBounds(response.data);
+        if (parsed) this.update({ torqueBounds: parsed });
+      }
+    } catch {
+      // Leave torqueBounds null so the UI disables modern torque editing safely instead of assuming 20–85 Nm.
+    }
   }
 
   private buildSessionFlags(
@@ -800,16 +862,26 @@ export class SessionController {
     return target;
   }
 
+  private isNormalRoutingGateway(): boolean {
+    if (this.state.bluetoothMasterSeries !== null && [0x12, 0x21, 0x22].includes(this.state.bluetoothMasterSeries)) {
+      return true;
+    }
+    const normalGateways = new Set(["SC-E8000", "SC-E7000", "EW-EN100"]);
+    return this.state.units.some((unit) =>
+      (unit.model !== null && normalGateways.has(unit.model))
+      || unit.model_candidates.some((candidate) => normalGateways.has(candidate)),
+    );
+  }
+
   private bluetoothSessionFlags(): string {
     // The motor simulator follows the STEPS gateway workflow from its first
     // command; protected writes must not switch a retained normal connection.
     if (this.state.transport === "sim") return "--ble-master=master ";
     if (this.state.transport !== "ble") return "";
     if (!this.state.bluetoothSystem) throw new Error("Choose the Bluetooth bike system before discovering components.");
-    // E8000/E8080 reads work through the existing logical master at slot zero.
-    // Keep that route for the whole retained connection instead of forcing the
-    // gateway into the newer motor workflow (or labelling this bike as Di2).
-    return this.state.bluetoothSystem === "di2" || this.state.bluetoothMasterSeries === 0x12
+    // Normal-routing gateways (SC-E8000 0x12, SC-E7000 0x21, EW-EN100 0x22) keep
+    // normal routing for the whole retained connection instead of forcing master mode.
+    return this.state.bluetoothSystem === "di2" || this.isNormalRoutingGateway()
       ? "--ble-master=normal " : "--ble-master=master ";
   }
 
@@ -836,6 +908,7 @@ export class SessionController {
     } finally {
       this.disconnecting = false;
       this.speedDestinationBeforeAuto = null;
+      this.assistPresetAutoStaged = null;
       this.adapterLoss = null;
       // A review shown for this session must not authorize a write in the next one.
       this.state.mcpApproval?.resolve(false);
@@ -847,6 +920,7 @@ export class SessionController {
         units: [],
         schema: [],
         liveValues: {},
+        torqueBounds: null,
         unavailableValues: {},
         stagedValues: {},
         failure: cleanupError ? { kind: "disconnect", error: cleanupError } : null,
@@ -872,9 +946,26 @@ export class SessionController {
     if (!spec || spec.read_only || this.state.unavailableValues[name] || !this.state.liveValues[name]) {
       return reject(`Setting ${name} is unavailable or read-only on this component.`);
     }
-    if (spec.value_type === "number" || spec.value_type === "enum") {
-      if ((String(value).trim() === "" || !settingAcceptsValue(spec, Number(value))) && name !== "speed-limit") reject(`Setting ${name} is outside the permitted range or choices.`);
-      value = Number(value);
+    const trimmed = String(value).trim();
+    const liveValue = this.state.liveValues[name]?.value;
+    const isNumericSpec = spec.value_type === "number" || spec.value_type === "enum";
+    const sameValue = name !== "hub-adjustment" && liveValue !== undefined && liveValue !== null
+      && trimmed !== ""
+      && (isNumericSpec ? Number(trimmed) === Number(liveValue) : String(liveValue) === String(value));
+    if (isNumericSpec) {
+      if (trimmed === "" || (!sameValue && !settingAcceptsValue(spec, Number(trimmed)))) {
+        reject(`Setting ${name} is outside the permitted range or choices.`);
+      }
+      value = Number(trimmed);
+    }
+    const model = this.state.identity?.modelSlug;
+    const torqueMatch = name.match(/^profile[12]\.(eco|trail|boost)\.torque$/);
+    if (torqueMatch && !sameValue && isModernModel(model)) {
+      const torque = resolveModernTorqueMode(model, torqueMatch[1] as "eco" | "trail" | "boost", this.state.torqueBounds, this.state.liveValues);
+      if (torque.kind === "disabled") reject(torque.reason);
+      if (torque.kind === "levels" && !torque.levels.includes(Number(value))) {
+        reject(`Setting ${name} must be one of the motor's verified torque levels (${torque.levels.join(", ")} Nm).`);
+      }
     }
     const nextStaged = { ...this.state.stagedValues };
     const stage = (key: string, next: number | string) => {
@@ -882,7 +973,6 @@ export class SessionController {
       if (key !== "hub-adjustment" && live !== undefined && String(live) === String(next)) delete nextStaged[key];
       else nextStaged[key] = next;
     };
-    const model = this.state.identity?.modelSlug;
     if (name === "speed-limit") {
       const priorAuto = this.speedDestinationBeforeAuto;
       // Recompute from the user's destination choice, so reverting speed also
@@ -897,11 +987,11 @@ export class SessionController {
       const choices = this.state.schema.find((s) => s.name === "destination")?.choices;
       const compatible = destinationForSpeed(model, Number(value), current, choices);
       if (compatible === undefined) {
-        this.speedDestinationBeforeAuto = priorAuto;
-        this.fail("stage", `No supported destination permits ${value} km/h.`);
-        return;
-      }
-      if (compatible !== current) {
+        if (!sameValue) {
+          this.speedDestinationBeforeAuto = priorAuto;
+          reject(`No supported destination permits ${value} km/h.`);
+        }
+      } else if (compatible !== current) {
         this.speedDestinationBeforeAuto = { staged: nextStaged.destination };
         stage("destination", compatible);
       }
@@ -919,21 +1009,52 @@ export class SessionController {
       };
       if (name === "assist-pattern") {
         const p = Number(value);
-        if (p === 2) {
-          if (canAutoStage("boost-level")) stage("boost-level", 2);
-          if (canAutoStage("trail-level")) stage("trail-level", 0);
-        } else if (p === 3) {
-          if (canAutoStage("boost-level")) stage("boost-level", 1);
-          if (canAutoStage("trail-level")) stage("trail-level", 1);
+        const alreadySame = sameValue && this.state.stagedValues["assist-pattern"] === undefined;
+        if (sameValue && this.assistPresetAutoStaged) {
+          const { prevBoost, prevTrail } = this.assistPresetAutoStaged;
+          if (prevBoost === undefined) delete nextStaged["boost-level"];
+          else nextStaged["boost-level"] = prevBoost;
+          if (prevTrail === undefined) delete nextStaged["trail-level"];
+          else nextStaged["trail-level"] = prevTrail;
+          this.assistPresetAutoStaged = null;
+        } else if (!alreadySame && (p === 2 || p === 3)) {
+          if (!this.assistPresetAutoStaged) {
+            this.assistPresetAutoStaged = {
+              prevBoost: nextStaged["boost-level"],
+              prevTrail: nextStaged["trail-level"],
+            };
+          }
+          if (p === 2) {
+            if (canAutoStage("boost-level")) stage("boost-level", 2);
+            if (canAutoStage("trail-level")) stage("trail-level", 0);
+          } else {
+            if (canAutoStage("boost-level")) stage("boost-level", 1);
+            if (canAutoStage("trail-level")) stage("trail-level", 1);
+          }
+        } else if (this.assistPresetAutoStaged) {
+          const { prevBoost, prevTrail } = this.assistPresetAutoStaged;
+          if (prevBoost === undefined) delete nextStaged["boost-level"];
+          else nextStaged["boost-level"] = prevBoost;
+          if (prevTrail === undefined) delete nextStaged["trail-level"];
+          else nextStaged["trail-level"] = prevTrail;
+          this.assistPresetAutoStaged = null;
         }
       } else if (name === "boost-level" || name === "trail-level") {
-        const currentPattern = Number(nextStaged["assist-pattern"] ?? this.state.liveValues["assist-pattern"]?.value);
-        if (currentPattern !== 4 && canAutoStage("assist-pattern")) {
-          stage("assist-pattern", 4);
+        const currentEffective = this.state.stagedValues[name] ?? liveValue;
+        const unchanged = sameValue && (currentEffective === undefined || String(currentEffective) === String(value));
+        if (!unchanged) {
+          this.assistPresetAutoStaged = null;
+          const currentPattern = Number(nextStaged["assist-pattern"] ?? this.state.liveValues["assist-pattern"]?.value);
+          if (currentPattern !== 4 && canAutoStage("assist-pattern")) {
+            stage("assist-pattern", 4);
+          }
         }
       }
     }
     stage(name, value);
+    if (name === "assist-pattern" && nextStaged["assist-pattern"] === undefined) {
+      this.assistPresetAutoStaged = null;
+    }
     this.update({ stagedValues: nextStaged, failure: this.state.failure?.kind === "stage" ? null : this.state.failure });
   }
 
@@ -944,12 +1065,33 @@ export class SessionController {
       return;
     }
     const nextStaged = { ...this.state.stagedValues };
+    const model = this.state.identity?.modelSlug;
+    if (name === "assist-pattern" && (model === "e8000" || model === "e7000")) {
+      if (this.assistPresetAutoStaged) {
+        const { prevBoost, prevTrail } = this.assistPresetAutoStaged;
+        if (prevBoost === undefined) delete nextStaged["boost-level"];
+        else nextStaged["boost-level"] = prevBoost;
+        if (prevTrail === undefined) delete nextStaged["trail-level"];
+        else nextStaged["trail-level"] = prevTrail;
+        this.assistPresetAutoStaged = null;
+      } else {
+        const stagedPattern = Number(nextStaged["assist-pattern"]);
+        if (stagedPattern === 2) {
+          if (nextStaged["boost-level"] === 2) delete nextStaged["boost-level"];
+          if (nextStaged["trail-level"] === 0) delete nextStaged["trail-level"];
+        } else if (stagedPattern === 3) {
+          if (nextStaged["boost-level"] === 1) delete nextStaged["boost-level"];
+          if (nextStaged["trail-level"] === 1) delete nextStaged["trail-level"];
+        }
+      }
+    }
     delete nextStaged[name];
     this.update({ stagedValues: nextStaged });
   }
 
   public discardAllStaged(): void {
     this.speedDestinationBeforeAuto = null;
+    this.assistPresetAutoStaged = null;
     this.update({ stagedValues: {}, failure: this.state.failure?.kind === "stage" ? null : this.state.failure });
   }
 
@@ -1014,7 +1156,11 @@ export class SessionController {
       );
 
       if (batchRes.code !== 0) {
-        throw new Error(batchRes.stderr || `Batch write failed (${batchRes.code})`);
+        const err = Object.assign(
+          new Error(batchRes.stderr || `Batch write failed (${batchRes.code})`),
+          batchRes.uncertainOutcome ? { uncertainOutcome: true } : {},
+        );
+        throw err;
       }
 
       const resultJson = this.extractLastJsonObject(batchRes.stdout);
@@ -1042,6 +1188,7 @@ export class SessionController {
 
       this.refreshSnapshots();
       this.speedDestinationBeforeAuto = null;
+      this.assistPresetAutoStaged = null;
       this.update({
         phase: "ready",
         liveValues: nextLive,
@@ -1149,7 +1296,11 @@ export class SessionController {
       const flags = this.buildSessionFlags(transport, identity, true);
       const res = await this.exec(`${flags}settings batch ${shellQuote(planFile)} --backup-prefix ${shellQuote(backupPrefix)}`);
       if (res.code !== 0) {
-        throw new Error(res.stderr || `Restore failed (${res.code})`);
+        const err = Object.assign(
+          new Error(res.stderr || `Restore failed (${res.code})`),
+          res.uncertainOutcome ? { uncertainOutcome: true } : {},
+        );
+        throw err;
       }
       await this.readAllParameters(transport, identity);
       this.refreshSnapshots();
@@ -1379,6 +1530,8 @@ export class SessionController {
     }
 
     const prefix = `fw_${write ? "write" : "check"}_${Date.now()}`;
+    const normalRouting = transport === "ble"
+      && (this.state.bluetoothSystem === "di2" || this.isNormalRoutingGateway());
     const plan = buildSynchronizedFlashPlan({
       transport,
       serial: identity.serial,
@@ -1387,6 +1540,7 @@ export class SessionController {
       write,
       prefix,
       overrideSingleTarget,
+      normalRouting,
     });
 
     // The check enters the bootloaders like a write, so it keeps the flashing
@@ -1407,17 +1561,28 @@ export class SessionController {
       for (const cmd of plan.commands) {
         const res = await this.exec(cmd);
         if (res.code !== 0) {
-          throw new Error(res.stderr || `Firmware command failed (${res.code})`);
+          const err = Object.assign(
+            new Error(res.stderr || `Firmware command failed (${res.code})`),
+            res.uncertainOutcome ? { uncertainOutcome: true } : {},
+          );
+          throw err;
         }
         lastOutput = this.extractLastJsonObject(res.stdout) || res.stdout;
       }
 
       this.refreshSnapshots();
+      // `firmware flash ble-pair` always stops PC-link and closes GATT on completion.
+      const closedBluetoothLink = plan.mode === "ble-pair";
       this.update({
         phase: "ready",
-        statusMessage: write
-          ? "Synchronized firmware programming and verification complete."
-          : "Non-erasing dual-MCU compatibility check passed. Ready to program.",
+        linkLost: closedBluetoothLink ? true : this.state.linkLost,
+        statusMessage: closedBluetoothLink
+          ? (write
+            ? "Synchronized firmware programming and verification complete. Bluetooth closed — reconnect to read updated versions and settings."
+            : "Non-erasing dual-MCU compatibility check passed. Bluetooth closed after the check — reconnect to program.")
+          : (write
+            ? "Synchronized firmware programming and verification complete."
+            : "Non-erasing dual-MCU compatibility check passed. Ready to program."),
         firmware: {
           ...this.state.firmware,
           dryRunPassed: !write ? true : false,

@@ -137,8 +137,9 @@ export function buildSynchronizedFlashPlan(options: {
   write: boolean;
   prefix: string;
   overrideSingleTarget?: "dcas" | "rx" | null;
+  normalRouting?: boolean;
 }): SyncFlashPlan {
-  const { transport, serial, dcas, rx, write, prefix, overrideSingleTarget } = options;
+  const { transport, serial, dcas, rx, write, prefix, overrideSingleTarget, normalRouting } = options;
   const cleanSerial = serial.replace(/[-:\s]/g, "");
   const backupFile = `${prefix}.settings.backup.json`;
   const writeFlag = write ? " --write" : "";
@@ -169,8 +170,9 @@ export function buildSynchronizedFlashPlan(options: {
 
   // Default: Synchronized Dual-MCU Package (both chips)
   if (transport === "ble" || transport === "sim") {
+    const routingFlag = transport === "ble" && normalRouting ? "--ble-master=normal " : "";
     const journal = `${prefix}.pair.journal.jsonl`;
-    const cmd = `--expect-serial ${cleanSerial} firmware flash ble-pair --dcas ${shellQuote(dcas.filename)} --rx ${shellQuote(rx.filename)} --expect-dcas-sha256 ${dcas.sha256} --expect-rx-sha256 ${rx.sha256} --journal ${shellQuote(journal)} --backup ${shellQuote(backupFile)}${writeFlag}`;
+    const cmd = `${routingFlag}--expect-serial ${cleanSerial} firmware flash ble-pair --dcas ${shellQuote(dcas.filename)} --rx ${shellQuote(rx.filename)} --expect-dcas-sha256 ${dcas.sha256} --expect-rx-sha256 ${rx.sha256} --journal ${shellQuote(journal)} --backup ${shellQuote(backupFile)}${writeFlag}`;
     return {
       mode: "ble-pair",
       description: `${write ? "Synchronized Dual-MCU Flash" : "Dual-MCU Non-Erasing Check"} (DCAS + RX in one serial-bound transaction)`,
@@ -180,27 +182,15 @@ export function buildSynchronizedFlashPlan(options: {
     };
   }
 
-  // Wired USB / Serial: Backup settings -> Flash DCAS -> Flash RX in sequence
-  const dJournal = `${prefix}.01-dcas.journal.jsonl`;
-  const rJournal = `${prefix}.02-rx.journal.jsonl`;
-  const commands: string[] = [];
-  if (write) {
-    commands.push(
-      `--expect-serial ${cleanSerial} settings read --output ${shellQuote(backupFile)}`,
-    );
-  }
-  commands.push(
-    `--expect-serial ${cleanSerial} firmware flash dcas ${shellQuote(dcas.filename)} --companion ${shellQuote(rx.filename)} --expect-sha256 ${dcas.sha256} --journal ${shellQuote(dJournal)}${writeFlag}`,
-  );
-  commands.push(
-    `--expect-serial ${cleanSerial} firmware flash rx ${shellQuote(rx.filename)} --companion ${shellQuote(dcas.filename)} --expect-sha256 ${rx.sha256} --journal ${shellQuote(rJournal)}${writeFlag}`,
-  );
+  // Wired USB / Serial: unified wired-pair transaction (validates D+M together without version deadlock)
+  const journal = `${prefix}.pair.journal.jsonl`;
+  const cmd = `--expect-serial ${cleanSerial} firmware flash wired-pair --dcas ${shellQuote(dcas.filename)} --rx ${shellQuote(rx.filename)} --expect-dcas-sha256 ${dcas.sha256} --expect-rx-sha256 ${rx.sha256} --journal ${shellQuote(journal)} --backup ${shellQuote(backupFile)}${writeFlag}`;
 
   return {
     mode: "wired-pair",
-    description: `${write ? "Synchronized Dual-MCU Flash" : "Dual-MCU Non-Erasing Check"} (Sequenced DCAS + RX with companion verification)`,
-    commands,
+    description: `${write ? "Synchronized Dual-MCU Flash" : "Dual-MCU Non-Erasing Check"} (Unified DCAS + RX wired transaction)`,
+    commands: [cmd],
     backupFile,
-    journalFiles: [dJournal, rJournal],
+    journalFiles: [journal],
   };
 }

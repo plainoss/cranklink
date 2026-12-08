@@ -726,23 +726,47 @@ describe("Agent write review boundaries", () => {
     assert.ok(!h.commands.some((line) => line.includes("settings batch")));
   });
 
-  for (const [label, operations] of [
-    ["a speed change adds an unreviewed destination", [{ name: "speed-limit", value: 32 }]],
-    ["derived destination differs from the reviewed value", [{ name: "destination", value: 3 }, { name: "speed-limit", value: 32 }]],
-    ["an unsupported speed is not staged", [{ name: "speed-limit", value: 100 }]],
-  ] as Array<[string, Array<{ name: string; value: number }> ]>) {
+  for (const [label, operations, pattern] of [
+    ["a speed change adds an unreviewed destination", [{ name: "speed-limit", value: 32 }], /Include the required destination and speed settings explicitly in a new review/],
+    ["derived destination differs from the reviewed value", [{ name: "destination", value: 3 }, { name: "speed-limit", value: 32 }], /Include the required destination and speed settings explicitly in a new review/],
+    ["an unsupported speed is not staged", [{ name: "speed-limit", value: 100 }], /outside the permitted range or choices/],
+  ] as Array<[string, Array<{ name: string; value: number }>, RegExp]>) {
     it(`rejects and clears an agent plan when ${label}`, async () => {
       const h = motorHarness();
       await h.controller.connectAndSync("ble");
       const pending = batchRequest(serverFor(h.controller), operations);
       h.controller.respondMcpApproval(true);
-      await assert.rejects(pending, /Include the required destination and speed settings explicitly in a new review/);
+      await assert.rejects(pending, pattern);
       assert.deepEqual(h.controller.getState().stagedValues, {});
       assert.equal(h.controller.getState().liveValues.destination.value, 3);
       assert.equal(h.controller.getState().liveValues["speed-limit"].value, 25);
       assert.ok(!h.commands.some((line) => line.includes("settings batch")));
     });
   }
+
+  it("rejects empty batch operations without opening an approval prompt and omits dead esteps:// resources", async () => {
+    const h = motorHarness();
+    await h.controller.connectAndSync("ble");
+    const server = serverFor(h.controller);
+    await assert.rejects(
+      server.handleRequest("tools/call", { name: "cranklink_batch_settings", arguments: { operations: [] } }),
+      /at least one setting change/i,
+    );
+    await assert.rejects(
+      server.handleRequest("tools/call", { name: "cranklink_batch_settings", arguments: { operations: [{ op: "noop", name: "destination", value: 1 }] } }),
+      /at least one setting change/i,
+    );
+    assert.equal(h.controller.getState().mcpApproval, null);
+
+    const { tools } = await server.handleRequest("tools/list");
+    assert.ok(tools.every((tool: { name: string }) => tool.name.startsWith("cranklink_")));
+    const { resources } = await server.handleRequest("resources/list");
+    assert.ok(resources.every((resource: { uri: string }) => resource.uri.startsWith("cranklink://")));
+    await assert.rejects(server.handleRequest("resources/read", { uri: "esteps://device/identity" }), /Unknown MCP resource/);
+    // Legacy esteps_* tool names remain callable aliases for backwards compatibility.
+    const identity = await server.handleRequest("tools/call", { name: "esteps_probe", arguments: {} });
+    assert.equal(identity.serial, h.controller.getState().identity?.serial);
+  });
 
   it("commits a destination and speed pair only when both final values were reviewed", async () => {
     const h = motorHarness();

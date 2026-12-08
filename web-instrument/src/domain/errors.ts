@@ -26,6 +26,12 @@ const FLASH_INTERRUPTED = /FLASH WRITE INTERRUPTED|DO NOT POWER CYCLE/i;
 const BOOTLOADER_GUIDANCE = /may remain in its DCAS bootloader/i;
 /** A flash progress line: the erase and write had started. */
 const FLASH_STARTED = /^Programming \d+\/\d+ bytes \(\d+%\)/m;
+/** Matches both "outcome may be uncertain" and "outcome uncertain". */
+const OUTCOME_UNCERTAIN = /outcome (?:may be )?uncertain/i;
+
+export function isUncertainOutcome(error: string, uncertainOutcome?: boolean): boolean {
+  return uncertainOutcome === true || OUTCOME_UNCERTAIN.test(error);
+}
 
 /** README steps for a motor stuck in its bootloader; recovery runs only in the CLI. */
 export const RECOVERY_URL = "https://github.com/plainoss/cranklink#recover-a-motor-stuck-in-bootloader-mode";
@@ -164,7 +170,7 @@ export function describeFailure(
     const total = Math.max(settings.length, failedIndex + 1);
     const failedName = settings[failedIndex];
     const failedLabel = failedName ? settingLabel(schema, failedName) : `Change ${failedIndex + 1}`;
-    const failedText = /outcome may be uncertain/i.test(error)
+    const failedText = isUncertainOutcome(error, failure.uncertainOutcome)
       ? `${failedLabel} may or may not have been written.`
       : `${failedLabel} was not written.`;
     const appliedText = total === 1

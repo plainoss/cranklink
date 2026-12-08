@@ -193,9 +193,37 @@ describe("Synchronized Dual-MCU Firmware Package Domain", () => {
       prefix: "test_wired",
     });
     assert.equal(wiredPlan.mode, "wired-pair");
-    assert.equal(wiredPlan.commands.length, 3); // backup + flash-dcas + flash-rx
-    assert.match(wiredPlan.commands[1], /firmware flash dcas/);
-    assert.match(wiredPlan.commands[2], /firmware flash rx/);
+    assert.equal(wiredPlan.commands.length, 1);
+    assert.match(wiredPlan.commands[0], /firmware flash wired-pair/);
+    assert.match(wiredPlan.commands[0], /--dcas 'DUEP800-D\.4\.2\.0\.dat'/);
+    assert.match(wiredPlan.commands[0], /--rx 'DUEP800-M\.4\.1\.11\.dat'/);
+    assert.match(wiredPlan.commands[0], /--backup 'test_wired\.settings\.backup\.json'/);
+    assert.match(wiredPlan.commands[0], /--write$/);
+
+    const wiredDryRun = buildSynchronizedFlashPlan({
+      transport: "serial",
+      serial: "010203040506",
+      dcas: dcasFile,
+      rx: rxFile,
+      write: false,
+      prefix: "test_wired_check",
+    });
+    assert.equal(wiredDryRun.mode, "wired-pair");
+    assert.equal(wiredDryRun.commands.length, 1);
+    assert.match(wiredDryRun.commands[0], /firmware flash wired-pair/);
+    assert.doesNotMatch(wiredDryRun.commands[0], /--write/);
+
+    const normalBlePlan = buildSynchronizedFlashPlan({
+      transport: "ble",
+      serial: "010203040506",
+      dcas: dcasFile,
+      rx: rxFile,
+      write: false,
+      prefix: "test_ble_normal",
+      normalRouting: true,
+    });
+    assert.equal(normalBlePlan.mode, "ble-pair");
+    assert.match(normalBlePlan.commands[0], /^--ble-master=normal --expect-serial 010203040506 firmware flash ble-pair/);
   });
 });
 
@@ -508,21 +536,121 @@ describe("Non-erasing firmware check", () => {
 
   it("runs as a check, not a write, and keeps its result", async () => {
     const running: Array<string | null> = [];
-    const controller = session(async () => {
+    const commands: string[] = [];
+    const controller = session(async (line) => {
+      commands.push(line);
       running.push(controller.getState().firmware.operation);
       return { code: 0 };
     });
     await controller.executeFirmwareSync(false);
-    assert.deepEqual(running, ["check", "check"]);
+    assert.deepEqual(running, ["check"]);
+    assert.match(commands[0], /firmware flash wired-pair/);
+    assert.doesNotMatch(commands[0], /--write/);
     const { firmware } = controller.getState();
     assert.equal(firmware.operation, null);
+    assert.equal(controller.getState().linkLost, false);
     assert.deepEqual(firmware.lastCheck, { passed: true, ...checked });
 
     // Programming is a write and replaces the check's result.
     running.length = 0;
     await controller.executeFirmwareSync(true);
-    assert.deepEqual(running, ["write", "write", "write"]);
+    assert.deepEqual(running, ["write"]);
+    assert.match(commands[1], /firmware flash wired-pair.*--write/);
     assert.equal(controller.getState().firmware.lastCheck, null);
+  });
+
+  it("marks Bluetooth link closed after ble-pair completes and passes --ble-master=normal on normal-routing gateways", async () => {
+    (globalThis as any).window = globalThis;
+    const image = (role: "dcas" | "rx", filename: string, version: string) => ({
+      filename, sizeBytes: 1, sha256: "00".repeat(32), role,
+      metadata: { kind: role === "dcas" ? "dcas-x" as const : "renesas" as const, series: 0x23, unit: 0, version, source_sha256: "" },
+    });
+
+    // Normal-routing gateways (0x12 SC-E8000, SC-E7000, EW-EN100) pass --ble-master=normal to ble-pair.
+    for (const gateway of [
+      { bluetoothMasterSeries: 0x12, units: [] },
+      { bluetoothMasterSeries: 0x23, units: [{ slot: 1, model_series: 0x21, model_unit: 1, model: "SC-E7000", model_candidates: [] }] },
+      { bluetoothMasterSeries: 0x23, units: [{ slot: 1, model_series: 0x22, model_unit: 1, model: "EW-EN100", model_candidates: [] }] },
+    ]) {
+      const commands: string[] = [];
+      const controller = new SessionController();
+      controller.attachTerminal({
+        setPasskeyPrompt: () => {},
+        status: () => ({ ready: true, busy: false, usbSelected: false, transport: "ble" }),
+        files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+        run: async (line) => { commands.push(line); return { code: 0 }; },
+      });
+      (controller as any).update({
+        phase: "ready",
+        transport: "ble",
+        bluetoothSystem: "steps",
+        bluetoothMasterSeries: gateway.bluetoothMasterSeries,
+        units: gateway.units,
+        identity: { slot: 13, modelSlug: "ep800-crg", model: "DU-EP800-CRG", isMotor: true, modelUnit: 0, serial: "010203040506", dcasVersion: "4.1.11.0", rxVersion: "4.1.11.0" },
+        firmware: {
+          ...controller.getState().firmware,
+          dcasFile: image("dcas", "DUEP800-D.4.2.0.dat", "4.2.0.0"),
+          rxFile: image("rx", "DUEP800-M.4.2.0.dat", "4.2.0.0"),
+          companionValid: true,
+        },
+      });
+      await controller.executeFirmwareSync(false);
+      assert.match(commands[0], /^--ble-master=normal --expect-serial 010203040506 firmware flash ble-pair/);
+      assert.equal(controller.getState().linkLost, true, "ble-pair closes GATT on completion");
+      assert.equal(controller.getState().firmware.dryRunPassed, true);
+    }
+
+    // Master-routing BLE: ble-pair dry-run sets linkLost=true, and reconnecting to the same drive unit preserves dryRunPassed.
+    const masterCommands: string[] = [];
+    const controller = new SessionController();
+    controller.attachTerminal({
+      setPasskeyPrompt: () => {},
+      status: () => ({ ready: true, busy: false, usbSelected: false, transport: "ble" }),
+      files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+      run: async (line) => {
+        masterCommands.push(line);
+        if (line.startsWith("settings schema")) {
+          (globalThis as any).estepsTerminalPrint(fs.readFileSync(path.join(import.meta.dirname, "schemas", "ep800-crg.json"), "utf8"), "stdout");
+        } else if (line.endsWith("settings read")) {
+          (globalThis as any).estepsTerminalPrint(JSON.stringify({
+            identity: { slot: 13, model_series: 0x23, model_unit: 0, model_name: "DU-EP800-CRG", settings_model: "ep800-crg", dcas_version: "4.1.11.0", rx_version: "4.1.11.0", serial: "010203040506" },
+            values: { lamp: { value: 0, raw: "00" } },
+            unavailable: {},
+          }), "stdout");
+        }
+        return { code: 0 };
+      },
+    });
+    const unit = { slot: 13, model_series: 0x23, model_unit: 0, model: "DU-EP800-CRG", model_candidates: [] };
+    (controller as any).update({
+      phase: "ready",
+      transport: "ble",
+      bluetoothSystem: "steps",
+      bluetoothMasterSeries: 0x23,
+      units: [unit],
+      identity: { slot: 13, modelSlug: "ep800-crg", model: "DU-EP800-CRG", isMotor: true, modelUnit: 0, serial: "010203040506", dcasVersion: "4.1.11.0", rxVersion: "4.1.11.0" },
+      firmware: {
+        ...controller.getState().firmware,
+        dcasFile: image("dcas", "DUEP800-D.4.2.0.dat", "4.2.0.0"),
+        rxFile: image("rx", "DUEP800-M.4.2.0.dat", "4.2.0.0"),
+        companionValid: true,
+      },
+    });
+    await controller.executeFirmwareSync(false);
+    assert.doesNotMatch(masterCommands[0], /--ble-master=normal/);
+    assert.equal(controller.getState().linkLost, true);
+    assert.equal(controller.getState().firmware.dryRunPassed, true);
+
+    // Selecting the same motor after reconnect keeps dryRunPassed so the operator can proceed to program.
+    (controller as any).update({ linkLost: false });
+    await controller.selectComponent(13);
+    assert.equal(controller.getState().firmware.dryRunPassed, true);
+    assert.equal(controller.getState().firmware.dryRunSerial, "010203040506");
+
+    // Completing ble-pair write also marks linkLost=true.
+    await controller.executeFirmwareSync(true);
+    assert.equal(controller.getState().linkLost, true);
+    assert.equal(controller.getState().firmware.dryRunPassed, false);
   });
 
   it("keeps a failed check with its cause", async () => {
@@ -858,9 +986,31 @@ describe("Speed and destination staging", () => {
       assert.deepEqual(controller.getState().stagedValues, { "speed-limit": 14 });
     }
     const controller = connected("ep800-crg", 0, 25);
-    controller.stageParameter("speed-limit", 45);
+    assert.throws(() => controller.stageParameter("speed-limit", 45), /outside the permitted range or choices/);
     assert.deepEqual(controller.getState().stagedValues, {});
-    assert.match(controller.getState().failure!.error, /No supported destination/);
+    assert.match(controller.getState().failure!.error, /outside the permitted range or choices/);
+
+    // Enforce empty-string and step validation on speed-limit.
+    assert.throws(() => controller.stageParameter("speed-limit", ""), /outside the permitted range or choices/);
+    assert.throws(() => controller.stageParameter("speed-limit", "   "), /outside the permitted range or choices/);
+    assert.throws(() => controller.stageParameter("speed-limit", 25.5), /outside the permitted range or choices/);
+
+    // Throw consistently when speed-limit passes range/step checks but no permitted destination allows it.
+    const restrictedSchema = controller.getState().schema.map((s) =>
+      s.name === "destination" ? { ...s, choices: [0] } : s,
+    );
+    (controller as any).update({ schema: restrictedSchema });
+    assert.throws(() => controller.stageParameter("speed-limit", 32), /No supported destination permits 32 km\/h/);
+    assert.match(controller.getState().failure!.error, /No supported destination permits 32 km\/h/);
+
+    // Factory-unset EP800 destination (255) can be reverted cleanly after staging a valid destination.
+    const unsetController = connected("ep800-crg", 255, 25);
+    unsetController.stageParameter("destination", 0);
+    assert.deepEqual(unsetController.getState().stagedValues, { destination: 0 });
+    unsetController.revertParameter("destination");
+    assert.deepEqual(unsetController.getState().stagedValues, {});
+    // Trying to stage 255 when live is NOT 255 still throws.
+    assert.throws(() => connected("ep800-crg", 0, 25).stageParameter("destination", 255), /outside the permitted range or choices/);
   });
 
   it("does not promise to restore a current value cranklink cannot write", async () => {
@@ -1498,6 +1648,180 @@ describe("Failure outcomes", () => {
     assert.match(single.message, /simulated Bluetooth link/);
     assert.equal(single.outcome, "Wired Light Port may or may not have been written.");
   });
+
+  it("detects both 'outcome uncertain' and structured uncertainOutcome metadata", async () => {
+    const shortWording = "error: batch stopped at operation 1; 0 completed operations remain applied: USB write timed out after 500 ms; device outcome uncertain";
+    assert.equal(
+      describeFailure({ kind: "save", error: shortWording, settings: ["lamp"] }, "usb", schema).outcome,
+      "Wired Light Port may or may not have been written.",
+    );
+
+    const structuredOnly = "error: batch stopped at operation 1; 0 completed operations remain applied: transport interrupted";
+    assert.equal(
+      describeFailure({ kind: "save", error: structuredOnly, settings: ["lamp"] }, "usb", schema).outcome,
+      "Wired Light Port was not written.",
+    );
+    assert.equal(
+      describeFailure({ kind: "save", error: structuredOnly, settings: ["lamp"], uncertainOutcome: true }, "usb", schema).outcome,
+      "Wired Light Port may or may not have been written.",
+    );
+
+    // SessionController propagates structured uncertainOutcome from TerminalHost.run into OperationFailure.
+    (globalThis as any).window = globalThis;
+    const controller = new SessionController();
+    controller.attachTerminal({
+      setPasskeyPrompt: () => {},
+      status: () => ({ ready: true, busy: false, usbSelected: true, transport: "usb" }),
+      files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+      run: async () => {
+        (globalThis as any).estepsTerminalPrint(structuredOnly, "stderr");
+        return { code: 1, uncertainOutcome: true };
+      },
+    });
+    (controller as any).update({
+      phase: "ready",
+      transport: "usb",
+      identity: { slot: 13, modelSlug: "ep800-crg", model: "DU-EP800-CRG", isMotor: true, modelUnit: 0, serial: "010203040506", dcasVersion: "4.2.0.0", rxVersion: "4.1.11.0" },
+      schema,
+      liveValues: { lamp: { value: 0, raw: "00" } },
+      stagedValues: { lamp: 1 },
+    });
+    await assert.rejects(() => controller.commitStagedBatch(), /transport interrupted/);
+    assert.equal(controller.getState().failure?.uncertainOutcome, true);
+    assert.equal(
+      describeFailure(controller.getState().failure!, "usb", schema).outcome,
+      "Wired Light Port may or may not have been written.",
+    );
+  });
+});
+
+describe("Modern torque bounds (17/1C) and EP500 60 Nm safety", () => {
+  it("never falls back silently to 20-85 Nm and disables unverified bounds such as EP500 60 Nm", async () => {
+    const { resolveModernTorqueMode } = await import("./src/domain/schema.ts");
+    // Missing bounds on modern motor -> disabled, never silent 20-85 Nm.
+    assert.equal(resolveModernTorqueMode("ep600", "boost", null, {}).kind, "disabled");
+    assert.equal(resolveModernTorqueMode("ep801", "eco", null, {}).kind, "disabled");
+    assert.equal(resolveModernTorqueMode("ep500", "trail", null, {}).kind, "disabled");
+
+    // Non-modern motor remains unconstrained (slider).
+    assert.equal(resolveModernTorqueMode("ep800-crg", "boost", null, {}).kind, "unconstrained");
+
+    // Verified 50 Nm and 85 Nm bounds produce exact discrete levels.
+    const bounds50 = {
+      torqueMinimum: 20, torqueMaximum: 50, verified: true,
+      levels: [20, 24, 27, 30, 33, 36, 40, 43, 46, 50],
+      eco: [20, 24, 27, 30, 33, 36, 40, 43],
+      trail: [20, 24, 27, 30, 33, 36, 40, 43, 46, 50],
+      boost: [27, 30, 33, 36, 40, 43, 46, 50],
+      reason: null,
+    };
+    const res50 = resolveModernTorqueMode("ep600", "boost", bounds50, {});
+    assert.equal(res50.kind, "levels");
+    assert.deepEqual(res50.levels, [27, 30, 33, 36, 40, 43, 46, 50]);
+
+    // EP500 60 Nm unverified bounds disable editing.
+    const bounds60 = {
+      torqueMinimum: 20, torqueMaximum: 60, verified: false,
+      levels: null, eco: null, trail: null, boost: null,
+      reason: "Torque levels for 20-60 Nm are not yet verified.",
+    };
+    const res60 = resolveModernTorqueMode("ep500", "boost", bounds60, {});
+    assert.equal(res60.kind, "disabled");
+    assert.match(res60.reason, /20-60 Nm/);
+
+    // SessionController loads constraints from settings read, falls back to queryTorqueBounds, and blocks unverified staging.
+    (globalThis as any).window = globalThis;
+    const ep500Schema = enrichSchema(JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "schemas", "ep500.json"), "utf8")), "ep500");
+    const ep600Schema = enrichSchema(JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "schemas", "ep600.json"), "utf8")), "ep600");
+
+    // 1. Constraints embedded in settings read (EP500 60 Nm) -> disables staging profile1.boost.torque.
+    const ep500Controller = new SessionController();
+    ep500Controller.attachTerminal({
+      setPasskeyPrompt: () => {},
+      status: () => ({ ready: true, busy: false, usbSelected: false, transport: "ble" }),
+      files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+      run: async (line) => {
+        if (line.endsWith("settings read")) {
+          (globalThis as any).estepsTerminalPrint(JSON.stringify({
+            identity: { slot: 13, model_series: 0x37, model_unit: 0, model_name: "DU-EP500", settings_model: "ep500", dcas_version: "4.0.0.0", rx_version: "4.0.0.0", serial: "010203040506" },
+            values: { "profile1.boost.torque": { value: 60, raw: "3c" } },
+            constraints: { torque_minimum: 20, torque_maximum: 60, verified: false, levels: null, eco: null, trail: null, boost: null, reason: "EP500 60 Nm torque levels are unverified." },
+            unavailable: {},
+          }), "stdout");
+        }
+        return { code: 0 };
+      },
+    });
+    (ep500Controller as any).update({
+      phase: "ready", transport: "ble", bluetoothSystem: "steps",
+      identity: { slot: 13, modelSlug: "ep500", model: "DU-EP500", isMotor: true, modelSeries: 0x37, modelUnit: 0, serial: "010203040506", dcasVersion: "4.0.0.0", rxVersion: "4.0.0.0" },
+      schema: ep500Schema,
+    });
+    await ep500Controller.readAllParameters();
+    assert.equal(ep500Controller.getState().torqueBounds?.verified, false);
+    assert.equal(ep500Controller.getState().torqueBounds?.torqueMaximum, 60);
+    assert.throws(() => ep500Controller.stageParameter("profile1.boost.torque", 50), /unverified/i);
+
+    // 2. Live queryTorqueBounds fallback when settings read omits constraints (EP600 50 Nm).
+    const ep600Controller = new SessionController();
+    let queriedSlot: number | undefined;
+    ep600Controller.attachTerminal({
+      setPasskeyPrompt: () => {},
+      status: () => ({ ready: true, busy: false, usbSelected: false, transport: "ble" }),
+      files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+      queryTorqueBounds: async (modelSlug, slot) => {
+        assert.equal(modelSlug, "ep600");
+        queriedSlot = slot;
+        return {
+          ok: true,
+          data: {
+            torque_minimum: 20, torque_maximum: 50, verified: true,
+            levels: [20, 24, 27, 30, 33, 36, 40, 43, 46, 50],
+            eco: [20, 24, 27, 30, 33, 36, 40, 43],
+            trail: [20, 24, 27, 30, 33, 36, 40, 43, 46, 50],
+            boost: [27, 30, 33, 36, 40, 43, 46, 50],
+            reason: null,
+          },
+        };
+      },
+      run: async (line) => {
+        if (line.endsWith("settings read")) {
+          (globalThis as any).estepsTerminalPrint(JSON.stringify({
+            identity: { slot: 13, model_series: 0x30, model_unit: 0, model_name: "DU-EP600", settings_model: "ep600", dcas_version: "4.1.0.0", rx_version: "4.1.0.0", serial: "010203040506" },
+            values: { "profile1.boost.torque": { value: 50, raw: "32" } },
+            unavailable: {},
+          }), "stdout");
+        }
+        return { code: 0 };
+      },
+    });
+    (ep600Controller as any).update({
+      phase: "ready", transport: "ble", bluetoothSystem: "steps",
+      identity: { slot: 13, modelSlug: "ep600", model: "DU-EP600", isMotor: true, modelSeries: 0x30, modelUnit: 0, serial: "010203040506", dcasVersion: "4.1.0.0", rxVersion: "4.1.0.0" },
+      schema: ep600Schema,
+    });
+    await ep600Controller.readAllParameters();
+    assert.equal(queriedSlot, 13);
+    assert.equal(ep600Controller.getState().torqueBounds?.torqueMaximum, 50);
+    ep600Controller.stageParameter("profile1.boost.torque", 43);
+    assert.equal(ep600Controller.getState().stagedValues["profile1.boost.torque"], 43);
+    assert.throws(() => ep600Controller.stageParameter("profile1.boost.torque", 85), /verified torque levels/);
+  });
+});
+
+describe("Simulator presets", () => {
+  it("sets destinationRegion=0 (EU) for eu_default/eu and cargo_heavy/cargo presets", () => {
+    for (const preset of ["eu_default", "eu", "cargo_heavy", "cargo"] as const) {
+      const sim = new DeviceSimulator({ model: "ep800-crg", initialPreset: preset as any });
+      assert.equal(sim.getRegisters().destinationRegion, 0, `${preset} must use EU region (0)`);
+      assert.equal(sim.getRegisters().speedLimitCentiKmh, 2500);
+    }
+    for (const preset of ["us_commuter", "us"] as const) {
+      const sim = new DeviceSimulator({ model: "ep800-crg", initialPreset: preset as any });
+      assert.equal(sim.getRegisters().destinationRegion, 1, `${preset} must use US region (1)`);
+      assert.equal(sim.getRegisters().speedLimitCentiKmh, 3200);
+    }
+  });
 });
 
 describe("Setting value formatting", () => {
@@ -1624,6 +1948,12 @@ describe("Setting descriptions", () => {
     assert.match(destination[0], /^Market Region \(/);
     assert.deepEqual(unwritableValues(schema, [["destination", 0], ["speed-limit", 28]], region(0, 28)), ["Assist Speed Limit (28 km/h)"]);
     assert.deepEqual(unwritableValues(schema, [["destination", 1]], region(1, 28)), []);
+    // Multi-file restore points that restore destination + speed-limit together must NOT false-positive against the old live destination.
+    assert.deepEqual(unwritableValues(schema, [["destination", 1], ["speed-limit", 32]], region(0, 25)), []);
+    assert.deepEqual(unwritableValues(schema, [["destination", 0], ["speed-limit", 25]], region(1, 32)), []);
+    // Single-file backups that conflict with the current live destination/speed ARE detected.
+    assert.deepEqual(unwritableValues(schema, [["speed-limit", 32]], region(0, 25)), ["Assist Speed Limit (32 km/h)"]);
+    assert.equal(unwritableValues(schema, [["destination", 0]], region(1, 32)).length, 1);
     assert.deepEqual([listText(["A"]), listText(["A", "B"]), listText(["A", "B", "C"])], ["A", "A and B", "A, B and C"]);
   });
 

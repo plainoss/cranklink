@@ -10,7 +10,7 @@ import { Alert, NumberField, Tabs, ToggleButton, ToggleButtonGroup } from "@hero
 import type { InstrumentState } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
 import type { TuneCategory } from "../../navigation.ts";
-import { TIRE_PRESETS, clampSettingValue, modernTorqueLevels, settingAcceptsValue } from "../../domain/schema.ts";
+import { TIRE_PRESETS, clampSettingValue, resolveModernTorqueMode, settingAcceptsValue } from "../../domain/schema.ts";
 import { e8000SettingsSupportDescription } from "../../domain/motorIdentity.ts";
 import {
   SettingsProvider,
@@ -279,12 +279,8 @@ const MODES = [
 ] as const;
 
 function ProfilesSection({ state }: { state: InstrumentState }) {
-  const bound = (name: string, fallback: number) => {
-    const value = Number(state.liveValues[name]?.value);
-    return Number.isFinite(value) ? value : fallback;
-  };
-  const torqueLevels = (mode: "eco" | "trail" | "boost") =>
-    modernTorqueLevels(state.identity?.modelSlug, mode, bound("torque-minimum", 20), bound("torque-maximum", 85));
+  const resolveTorque = (mode: "eco" | "trail" | "boost") =>
+    resolveModernTorqueMode(state.identity?.modelSlug, mode, state.torqueBounds, state.liveValues);
   const hasProfiles = state.schema.some((s) => s.name.startsWith("profile1."));
   const isLegacyE8000Family = ["e8000", "e7000"].includes(state.identity?.modelSlug ?? "");
   const isE6100 = state.identity?.modelSlug === "e6100";
@@ -322,13 +318,22 @@ function ProfilesSection({ state }: { state: InstrumentState }) {
                     <span className={`w-2.5 h-2.5 rounded-full ${mode.dot}`} aria-hidden="true" />
                     {mode.title} mode
                   </h3>
-                  <SettingRow name={`${p}.${mode.id}.torque`} title={`${mode.title} peak torque`} showValue>
-                    {torqueLevels(mode.id) ? (
-                      <SettingSegmented name={`${p}.${mode.id}.torque`} values={torqueLevels(mode.id)} data-testid={`levels-${mode.id}-torque`} />
-                    ) : (
-                      <SettingSlider name={`${p}.${mode.id}.torque`} data-testid={`slider-${mode.id}-torque`} />
-                    )}
-                  </SettingRow>
+                  {(() => {
+                    const torque = resolveTorque(mode.id);
+                    return (
+                      <SettingRow name={`${p}.${mode.id}.torque`} title={`${mode.title} peak torque`} showValue>
+                        {torque.kind === "levels" ? (
+                          <SettingSegmented name={`${p}.${mode.id}.torque`} values={torque.levels} data-testid={`levels-${mode.id}-torque`} />
+                        ) : torque.kind === "disabled" ? (
+                          <p className="text-xs text-amber-800" data-testid={`torque-disabled-${mode.id}`}>
+                            {torque.reason}
+                          </p>
+                        ) : (
+                          <SettingSlider name={`${p}.${mode.id}.torque`} data-testid={`slider-${mode.id}-torque`} />
+                        )}
+                      </SettingRow>
+                    );
+                  })()}
                   <SettingRow name={`${p}.${mode.id}.character`} title={`${mode.title} assist character`} showValue>
                     <SettingSlider name={`${p}.${mode.id}.character`} />
                   </SettingRow>

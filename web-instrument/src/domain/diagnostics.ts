@@ -1,4 +1,4 @@
-import type { InstrumentState } from "../types.ts";
+import type { InstrumentState, LogEntry } from "../types.ts";
 
 declare const __CRANKLINK_BUILD__: string;
 export const BUILD_REVISION = typeof __CRANKLINK_BUILD__ === "string" ? __CRANKLINK_BUILD__ : "development";
@@ -16,13 +16,18 @@ export function redactDiagnosticText(text: string, passkeyContext = false): stri
     .replace(/(?<!\d)\d{6}(?!\d)/g, "[redacted]");
 }
 
-/** Output that follows a passkey command (e.g. a single read) is redacted too. */
-function redactedLogLines(logs: InstrumentState["logs"]): string[] {
+/** Redacted display text for each session log entry, tracking passkey command context. */
+export function redactLogEntries(logs: InstrumentState["logs"]): Array<LogEntry & { redactedText: string }> {
   let passkeyContext = false;
   return logs.map((log) => {
     if (log.stream === "cmd") passkeyContext = /passkey/i.test(log.text);
-    return `[${log.timestamp}] ${log.stream}: ${redactDiagnosticText(log.text, passkeyContext)}`;
+    return { ...log, redactedText: redactDiagnosticText(log.text, passkeyContext) };
   });
+}
+
+/** Output that follows a passkey command (e.g. a single read) is redacted too. */
+function redactedLogLines(logs: InstrumentState["logs"]): string[] {
+  return redactLogEntries(logs).map((log) => `[${log.timestamp}] ${log.stream}: ${log.redactedText}`);
 }
 
 function redactPasskeyFlags(text: string): string {

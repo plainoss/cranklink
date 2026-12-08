@@ -72,6 +72,7 @@ export async function requestAdapter(
 
 function bounded(promise, milliseconds, message) {
   let timer;
+  promise.catch(() => {});
   return Promise.race([
     promise,
     new Promise((_, reject) => {
@@ -264,25 +265,25 @@ export class WebSerialPort {
       const result = await bounded(
         Promise.resolve().then(() => writer.write(Uint8Array.from(bytes))),
         timeout,
-        `Serial write timed out after ${timeout} ms; device outcome uncertain`,
+        `Serial write timed out after ${timeout} ms; device outcome may be uncertain`,
       );
       if (generation !== this.generation || !this.opened)
         throw new Error(
-          "Serial session changed during write; device outcome uncertain",
+          "Serial session changed during write; device outcome may be uncertain",
         );
       // A Web Serial WritableStream write resolves with undefined, never a
       // partial byte count. Reject nonstandard partial receipts rather than
       // treating them as complete, and never retry a rejected/expired write.
       if (result !== undefined)
         throw new Error(
-          "Serial write returned an incomplete or unsupported receipt; device outcome uncertain",
+          "Serial write returned an incomplete or unsupported receipt; device outcome may be uncertain",
         );
     } catch (cause) {
       const detail = cause?.message || String(cause);
       const error = new Error(
         detail.includes("uncertain")
           ? detail
-          : `Serial write failed: ${detail}; device outcome uncertain`,
+          : `Serial write failed: ${detail}; device outcome may be uncertain`,
       );
       this.poisoned = error;
       this.error = error;
@@ -319,7 +320,7 @@ export class WebSerialPort {
       // A pending native open cannot be canceled through Web Serial. Fence its
       // late result; open() will close it on completion and this wrapper cannot reopen.
       const error = new Error(
-        "Serial close interrupted a pending open; session outcome uncertain",
+        "Serial close interrupted a pending open; session outcome may be uncertain",
       );
       this.poisoned = error;
       this.error = error;
@@ -353,7 +354,7 @@ export class WebSerialPort {
         await bounded(
           cleanup,
           this.closeTimeout,
-          `Serial close timed out after ${this.closeTimeout} ms; session outcome uncertain`,
+          `Serial close timed out after ${this.closeTimeout} ms; session outcome may be uncertain`,
         );
       } catch (cause) {
         const error = cause instanceof Error ? cause : new Error(String(cause));

@@ -15,6 +15,7 @@ import type {
   SettingSectionId,
   SettingPreset,
   SettingsModel,
+  ModernTorqueBounds,
 } from "../types.ts";
 import { isModernModel } from "./motorIdentity.ts";
 
@@ -86,6 +87,90 @@ export function modernTorqueLevels(
       ? [20, 24, 27, 30, 33, 36, 40, 43, 46, 50]
       : [];
   return mode === "eco" ? levels.slice(0, 8) : mode === "boost" ? levels.slice(2) : levels;
+}
+
+export type ModernTorqueResolution =
+  | { kind: "unconstrained" }
+  | { kind: "levels"; levels: number[]; minimum: number; maximum: number }
+  | { kind: "disabled"; reason: string; minimum?: number; maximum?: number };
+
+/** Parse the `constraints` object returned by `settings read` or `query_torque_bounds`. */
+export function parseModernTorqueBounds(raw: unknown): ModernTorqueBounds | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const min = Number(record.torque_minimum ?? record.torqueMinimum);
+  const max = Number(record.torque_maximum ?? record.torqueMaximum);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  const numArr = (value: unknown): number[] | null =>
+    Array.isArray(value) && value.every((entry) => typeof entry === "number" && Number.isFinite(entry))
+      ? value
+      : null;
+  return {
+    torqueMinimum: min,
+    torqueMaximum: max,
+    verified: Boolean(record.verified),
+    levels: numArr(record.levels),
+    eco: numArr(record.eco),
+    trail: numArr(record.trail),
+    boost: numArr(record.boost),
+    reason: typeof record.reason === "string" ? record.reason : null,
+  };
+}
+
+/**
+ * Resolve editable torque levels for a profile mode without silently falling back to 20–85 Nm.
+ * On modern motors (EP600, EP801, EP500), unverified or missing live 17/1C bounds disable torque
+ * editing rather than presenting an unverified or mismatched torque scale.
+ */
+export function resolveModernTorqueMode(
+  model: string | undefined,
+  mode: "eco" | "trail" | "boost",
+  torqueBounds: ModernTorqueBounds | null | undefined,
+  liveValues?: Record<string, { value: number | string | null } | undefined>,
+): ModernTorqueResolution {
+  if (!isModernModel(model)) return { kind: "unconstrained" };
+
+  if (torqueBounds) {
+    const levels = torqueBounds[mode] ?? modernTorqueLevels(model, mode, torqueBounds.torqueMinimum, torqueBounds.torqueMaximum);
+    if (torqueBounds.verified && levels && levels.length > 0) {
+      return {
+        kind: "levels",
+        levels,
+        minimum: torqueBounds.torqueMinimum,
+        maximum: torqueBounds.torqueMaximum,
+      };
+    }
+    return {
+      kind: "disabled",
+      minimum: torqueBounds.torqueMinimum,
+      maximum: torqueBounds.torqueMaximum,
+      reason: torqueBounds.reason
+        || `Torque editing is disabled: motor reports ${torqueBounds.torqueMinimum}–${torqueBounds.torqueMaximum} Nm, which does not have a verified level table yet.`,
+    };
+  }
+
+  // Graceful fallback when running against mock/older WASM where live torque-minimum/maximum were supplied directly.
+  const minRaw = liveValues?.["torque-minimum"]?.value;
+  const maxRaw = liveValues?.["torque-maximum"]?.value;
+  const min = minRaw === null || minRaw === undefined || minRaw === "" ? NaN : Number(minRaw);
+  const max = maxRaw === null || maxRaw === undefined || maxRaw === "" ? NaN : Number(maxRaw);
+  if (Number.isFinite(min) && Number.isFinite(max)) {
+    const levels = modernTorqueLevels(model, mode, min, max);
+    if (levels && levels.length > 0) {
+      return { kind: "levels", levels, minimum: min, maximum: max };
+    }
+    return {
+      kind: "disabled",
+      minimum: min,
+      maximum: max,
+      reason: `Torque editing is disabled: motor reports ${min}–${max} Nm, which does not have a verified level table yet.`,
+    };
+  }
+
+  return {
+    kind: "disabled",
+    reason: "Torque editing is disabled until live motor torque bounds (17/1C) are verified.",
+  };
 }
 
 export function destinationForSpeed(model: string | undefined, speed: number, preferred: number, choices?: number[]): number | undefined {
