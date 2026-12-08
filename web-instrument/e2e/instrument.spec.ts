@@ -489,6 +489,9 @@ test.describe("cranklink Drive Unit Field Instrument (WASM + Wire Simulator)", (
     const result = page.getByTestId("fw-check-result");
     await expect(result).toContainText("Non-erasing check passed");
     await expect(result).toContainText("Drive unit 010203040506 (DCAS 4.2.0.0, RX 4.1.11.0) with images DCAS 4.2.0.0 and RX 4.1.11.0.");
+    // `firmware flash ble-pair` closes Bluetooth on completion, so programming stays disabled until reconnected.
+    await expect(page.getByTestId("btn-fw-flash-pair")).toBeDisabled();
+    await page.evaluate(() => (window as any).cranklinkInstrumentController.update({ linkLost: false }));
 
     // Programming keeps the write dialog.
     await page.getByTestId("btn-fw-flash-pair").click();
@@ -797,7 +800,8 @@ test("STEPS with Di2 components still detects the motor system", async ({ page }
 
 test("unknown master asks for routing before service and keeps the original connection", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 851 });
-  await selectSimulatedBluetoothDevice(page, false, true, false, false, [1, 0x08, 1]);
+  // 0x0b is an uncatalogued master series (0x08 is DU-E6000 STEPS in the unified registry).
+  await selectSimulatedBluetoothDevice(page, false, true, false, false, [1, 0x0b, 1]);
   const choice = page.getByTestId("bluetooth-system-dialog");
   await expect(choice).toBeVisible();
   await expect(choice).toBeInViewport();

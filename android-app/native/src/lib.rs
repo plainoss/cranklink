@@ -443,18 +443,9 @@ fn require_steps_system(detection: &SystemDetection) -> Result<()> {
 }
 
 /// Gateways whose BLE firmware requires or prefers normal routing rather than
-/// bus-master takeover (SC-E8000 `0x12`, SC-E7000 `0x21`, EW-EN100 `0x22`).
-/// Mirrors `cranklink::registry::ble_gateway_prefers_normal_routing`.
+/// bus-master takeover, delegated to the shared core registry table.
 fn gateway_prefers_normal_routing(master_series: Option<u8>, gateway_model: Option<&str>) -> bool {
-    if matches!(master_series, Some(0x12 | 0x21 | 0x22)) {
-        return true;
-    }
-    gateway_model.is_some_and(|name| {
-        let upper = name.trim().to_ascii_uppercase();
-        upper.starts_with("SC-E8000")
-            || upper.starts_with("SC-E7000")
-            || upper.starts_with("EW-EN100")
-    })
+    cranklink::registry::ble_gateway_prefers_normal_routing(master_series, gateway_model)
 }
 
 fn effective_master_routing(
