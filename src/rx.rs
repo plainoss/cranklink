@@ -135,13 +135,9 @@ pub fn flash(
     flash_with_policy(session, slot, image, false, progress)
 }
 
-pub fn flash_with_policy(
-    session: &mut Session,
-    slot: u8,
-    image: &Firmware,
-    allow_unverified_model: bool,
-    mut progress: impl FnMut(usize, usize),
-) -> Result<Receipt> {
+/// Validates an RX firmware image's kind, model policy, and 24-bit address range
+/// without opening a transport or entering the bootloader.
+pub fn validate_image_with_policy(image: &Firmware, allow_unverified_model: bool) -> Result<()> {
     ensure!(
         image.metadata.kind == FirmwareKind::Renesas,
         "RX requires a plaintext M/Renesas image"
@@ -168,6 +164,17 @@ pub fn flash_with_policy(
             .is_some_and(|end| end <= 0x1000000)),
         "RX image exceeds its 24-bit application address range"
     );
+    Ok(())
+}
+
+pub fn flash_with_policy(
+    session: &mut Session,
+    slot: u8,
+    image: &Firmware,
+    allow_unverified_model: bool,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Receipt> {
+    validate_image_with_policy(image, allow_unverified_model)?;
     let boot = read_boot(session, slot)?;
     if let Err(e) = validate_fast_capabilities(&boot, allow_unverified_model) {
         return Err(refuse_before_erase(session, slot, e));
@@ -900,6 +907,52 @@ pub(crate) mod tests {
             assert!(steps.borrow().is_empty());
         }
     }
+    #[test]
+    fn validate_image_with_policy_checks_kind_family_empty_and_size() {
+        let (_, mut valid, _) = legacy_fixture(2048);
+        assert!(validate_image_with_policy(&valid, false).is_ok());
+        assert!(validate_image_with_policy(&valid, true).is_ok());
+
+        // Empty image rejected
+        let mut empty = valid.clone();
+        empty.data.clear();
+        assert!(validate_image_with_policy(&empty, true)
+            .unwrap_err()
+            .to_string()
+            .contains("empty RX image"));
+
+        // Oversized image rejected
+        let (_, oversized, _) = legacy_fixture(262141);
+        assert!(validate_image_with_policy(&oversized, true)
+            .unwrap_err()
+            .to_string()
+            .contains("address range"));
+
+        // Unverified supported family (EP600 0x30/0x00) requires allow_unverified_model
+        let mut ep600 = valid.clone();
+        ep600.metadata.series = 0x30;
+        assert!(validate_image_with_policy(&ep600, false)
+            .unwrap_err()
+            .to_string()
+            .contains("--allow-unverified-model"));
+        assert!(validate_image_with_policy(&ep600, true).is_ok());
+
+        // Unsupported family rejected even with allow_unverified_model
+        let mut unsupported = valid.clone();
+        unsupported.metadata.series = 0x99;
+        assert!(validate_image_with_policy(&unsupported, true)
+            .unwrap_err()
+            .to_string()
+            .contains("does not support firmware family"));
+
+        // Non-Renesas image rejected
+        valid.metadata.kind = FirmwareKind::DcasX;
+        assert!(validate_image_with_policy(&valid, true)
+            .unwrap_err()
+            .to_string()
+            .contains("M/Renesas"));
+    }
+
     #[test]
     fn image_beyond_fast_fragment_range_is_refused_before_boot_entry() {
         // These fit in 2048-byte sectors but not in 60-byte fast fragments.

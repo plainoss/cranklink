@@ -235,6 +235,7 @@ export interface InstrumentState {
   bluetoothSystem: "steps" | "di2" | null;
   bluetoothSystemSource: "detected" | "manual" | null;
   bluetoothMasterSeries: number | null;
+  bluetoothGatewayName: string | null;
   bluetoothSystemPrompt: string | null;
   identity: DeviceIdentity | null;
   units: ComponentUnit[];

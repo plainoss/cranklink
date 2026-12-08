@@ -212,18 +212,7 @@ describe("Synchronized Dual-MCU Firmware Package Domain", () => {
     assert.equal(wiredDryRun.commands.length, 1);
     assert.match(wiredDryRun.commands[0], /firmware flash wired-pair/);
     assert.doesNotMatch(wiredDryRun.commands[0], /--write/);
-
-    const normalBlePlan = buildSynchronizedFlashPlan({
-      transport: "ble",
-      serial: "010203040506",
-      dcas: dcasFile,
-      rx: rxFile,
-      write: false,
-      prefix: "test_ble_normal",
-      normalRouting: true,
-    });
-    assert.equal(normalBlePlan.mode, "ble-pair");
-    assert.match(normalBlePlan.commands[0], /^--ble-master=normal --expect-serial 010203040506 firmware flash ble-pair/);
+    assert.doesNotMatch(blePlan.commands[0], /--ble-master=normal/);
   });
 });
 
@@ -559,18 +548,106 @@ describe("Non-erasing firmware check", () => {
     assert.equal(controller.getState().firmware.lastCheck, null);
   });
 
-  it("marks Bluetooth link closed after ble-pair completes and passes --ble-master=normal on normal-routing gateways", async () => {
+  it("uses --ble-master=normal from initial inventory for EP800 paired with SC-E7000/EW-EN100 advertised gateway names", async () => {
+    (globalThis as any).window = globalThis;
+    const ep800SchemaText = fs.readFileSync(path.join(import.meta.dirname, "schemas", "ep800-crg.json"), "utf8");
+    for (const advertisedName of ["SC-E7000", "sc-e7000-1a2b", "EW-EN100 0123", "SC-E8000"]) {
+      const commands: string[] = [];
+      const controller = new SessionController();
+      controller.attachTerminal({
+        setPasskeyPrompt: () => {},
+        status: () => ({ ready: true, busy: false, usbSelected: false, transport: "ble" }),
+        files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+        run: async (line) => {
+          commands.push(line);
+          if (line === "connect ble") {
+            (globalThis as any).estepsTerminalPrint(
+              `${JSON.stringify({ transport: "ble", id: "dev-1", name: advertisedName })}\nSelected ble.\n`,
+              "stdout",
+            );
+          } else if (line === "ble detect-system") {
+            (globalThis as any).estepsTerminalPrint(
+              JSON.stringify({ system: "steps", master_series: 0x23, reason: "EP800 drive unit", service_started: false }),
+              "stdout",
+            );
+          } else if (line.endsWith("units")) {
+            (globalThis as any).estepsTerminalPrint(
+              JSON.stringify({
+                units: [
+                  { slot: 13, model_series: 0x23, model_unit: 0, model: "DU-EP800", model_candidates: [] },
+                  { slot: 1, model_series: 0x21, model_unit: 1, model: "SC-E7000", model_candidates: [] },
+                ],
+              }),
+              "stdout",
+            );
+          } else if (line.startsWith("settings schema")) {
+            (globalThis as any).estepsTerminalPrint(ep800SchemaText, "stdout");
+          } else if (line.endsWith("settings read")) {
+            (globalThis as any).estepsTerminalPrint(JSON.stringify({
+              identity: { slot: 13, model_series: 0x23, model_unit: 0, model_name: "DU-EP800", settings_model: "ep800-crg", dcas_version: "4.2.0.0", rx_version: "4.1.11.0", serial: "010203040506" },
+              values: { lamp: { value: 0, raw: "00" }, destination: { value: 0, raw: "00" }, "speed-limit": { value: 25, raw: "c409" } },
+              unavailable: {},
+            }), "stdout");
+          }
+          return { code: 0 };
+        },
+      });
+      await controller.connectAndSync("ble");
+      assert.equal(controller.getState().bluetoothGatewayName, advertisedName);
+      assert.equal(commands.find((c) => c.endsWith("units")), "--ble-master=normal units", `${advertisedName}: units must start in normal mode`);
+      const readCmd = commands.find((c) => c.endsWith("settings read"))!;
+      assert.match(readCmd, /^--ble-master=normal /, `${advertisedName}: settings read must stay in normal mode`);
+    }
+
+    // Master-capable gateway (SC-EM800) with EP800 keeps --ble-master=master throughout even if inventory contains SC-E7000.
+    const masterCommands: string[] = [];
+    const masterController = new SessionController();
+    masterController.attachTerminal({
+      setPasskeyPrompt: () => {},
+      status: () => ({ ready: true, busy: false, usbSelected: false, transport: "ble" }),
+      files: { list: () => [], bytes: () => new Uint8Array(), import: async () => {}, initialize: async () => {} },
+      run: async (line) => {
+        masterCommands.push(line);
+        if (line === "connect ble") {
+          (globalThis as any).estepsTerminalPrint(`${JSON.stringify({ transport: "ble", id: "dev-2", name: "SC-EM800" })}\n`, "stdout");
+        } else if (line === "ble detect-system") {
+          (globalThis as any).estepsTerminalPrint(JSON.stringify({ system: "steps", master_series: 0x23, reason: "EP800", service_started: false }), "stdout");
+        } else if (line.endsWith("units")) {
+          (globalThis as any).estepsTerminalPrint(JSON.stringify({
+            units: [
+              { slot: 13, model_series: 0x23, model_unit: 0, model: "DU-EP800", model_candidates: [] },
+              { slot: 1, model_series: 0x21, model_unit: 1, model: "SC-E7000", model_candidates: [] },
+            ],
+          }), "stdout");
+        } else if (line.startsWith("settings schema")) {
+          (globalThis as any).estepsTerminalPrint(ep800SchemaText, "stdout");
+        } else if (line.endsWith("settings read")) {
+          (globalThis as any).estepsTerminalPrint(JSON.stringify({
+            identity: { slot: 13, model_series: 0x23, model_unit: 0, model_name: "DU-EP800", settings_model: "ep800-crg", dcas_version: "4.2.0.0", rx_version: "4.1.11.0", serial: "010203040506" },
+            values: { lamp: { value: 0, raw: "00" } },
+            unavailable: {},
+          }), "stdout");
+        }
+        return { code: 0 };
+      },
+    });
+    await masterController.connectAndSync("ble");
+    assert.equal(masterCommands.find((c) => c.endsWith("units")), "--ble-master=master units");
+    assert.doesNotMatch(masterCommands.find((c) => c.endsWith("settings read"))!, /^--ble-master=normal /);
+  });
+
+  it("refuses ble-pair on normal-routing BLE gateways and marks Bluetooth link closed after master ble-pair completes", async () => {
     (globalThis as any).window = globalThis;
     const image = (role: "dcas" | "rx", filename: string, version: string) => ({
       filename, sizeBytes: 1, sha256: "00".repeat(32), role,
       metadata: { kind: role === "dcas" ? "dcas-x" as const : "renesas" as const, series: 0x23, unit: 0, version, source_sha256: "" },
     });
 
-    // Normal-routing gateways (0x12 SC-E8000, SC-E7000, EW-EN100) pass --ble-master=normal to ble-pair.
+    // Normal-routing gateways (0x12 SC-E8000, SC-E7000, EW-EN100) fail early before invoking ble-pair.
     for (const gateway of [
-      { bluetoothMasterSeries: 0x12, units: [] },
-      { bluetoothMasterSeries: 0x23, units: [{ slot: 1, model_series: 0x21, model_unit: 1, model: "SC-E7000", model_candidates: [] }] },
-      { bluetoothMasterSeries: 0x23, units: [{ slot: 1, model_series: 0x22, model_unit: 1, model: "EW-EN100", model_candidates: [] }] },
+      { bluetoothMasterSeries: 0x12, bluetoothGatewayName: null },
+      { bluetoothMasterSeries: 0x23, bluetoothGatewayName: "SC-E7000" },
+      { bluetoothMasterSeries: 0x23, bluetoothGatewayName: "EW-EN100" },
     ]) {
       const commands: string[] = [];
       const controller = new SessionController();
@@ -585,7 +662,7 @@ describe("Non-erasing firmware check", () => {
         transport: "ble",
         bluetoothSystem: "steps",
         bluetoothMasterSeries: gateway.bluetoothMasterSeries,
-        units: gateway.units,
+        bluetoothGatewayName: gateway.bluetoothGatewayName,
         identity: { slot: 13, modelSlug: "ep800-crg", model: "DU-EP800-CRG", isMotor: true, modelUnit: 0, serial: "010203040506", dcasVersion: "4.1.11.0", rxVersion: "4.1.11.0" },
         firmware: {
           ...controller.getState().firmware,
@@ -594,10 +671,8 @@ describe("Non-erasing firmware check", () => {
           companionValid: true,
         },
       });
-      await controller.executeFirmwareSync(false);
-      assert.match(commands[0], /^--ble-master=normal --expect-serial 010203040506 firmware flash ble-pair/);
-      assert.equal(controller.getState().linkLost, true, "ble-pair closes GATT on completion");
-      assert.equal(controller.getState().firmware.dryRunPassed, true);
+      await assert.rejects(controller.executeFirmwareSync(false), /BLE master routing.*SM-PCE02/i);
+      assert.deepEqual(commands, [], "normal-routing BLE must refuse before executing ble-pair");
     }
 
     // Master-routing BLE: ble-pair dry-run sets linkLost=true, and reconnecting to the same drive unit preserves dryRunPassed.
@@ -1744,7 +1819,7 @@ describe("Modern torque bounds (17/1C) and EP500 60 Nm safety", () => {
         if (line.endsWith("settings read")) {
           (globalThis as any).estepsTerminalPrint(JSON.stringify({
             identity: { slot: 13, model_series: 0x37, model_unit: 0, model_name: "DU-EP500", settings_model: "ep500", dcas_version: "4.0.0.0", rx_version: "4.0.0.0", serial: "010203040506" },
-            values: { "profile1.boost.torque": { value: 60, raw: "3c" } },
+            values: { "profile1.boost.torque": { value: 60, raw: "3c" }, "profile1.boost.torque-oem": { value: 60, raw: "3c" } },
             constraints: { torque_minimum: 20, torque_maximum: 60, verified: false, levels: null, eco: null, trail: null, boost: null, reason: "EP500 60 Nm torque levels are unverified." },
             unavailable: {},
           }), "stdout");
@@ -1761,6 +1836,7 @@ describe("Modern torque bounds (17/1C) and EP500 60 Nm safety", () => {
     assert.equal(ep500Controller.getState().torqueBounds?.verified, false);
     assert.equal(ep500Controller.getState().torqueBounds?.torqueMaximum, 60);
     assert.throws(() => ep500Controller.stageParameter("profile1.boost.torque", 50), /unverified/i);
+    assert.throws(() => ep500Controller.stageParameter("profile1.boost.torque-oem", 50), /unverified/i);
 
     // 2. Live queryTorqueBounds fallback when settings read omits constraints (EP600 50 Nm).
     const ep600Controller = new SessionController();
@@ -1788,7 +1864,7 @@ describe("Modern torque bounds (17/1C) and EP500 60 Nm safety", () => {
         if (line.endsWith("settings read")) {
           (globalThis as any).estepsTerminalPrint(JSON.stringify({
             identity: { slot: 13, model_series: 0x30, model_unit: 0, model_name: "DU-EP600", settings_model: "ep600", dcas_version: "4.1.0.0", rx_version: "4.1.0.0", serial: "010203040506" },
-            values: { "profile1.boost.torque": { value: 50, raw: "32" } },
+            values: { "profile1.boost.torque": { value: 50, raw: "32" }, "profile1.boost.torque-oem": { value: 50, raw: "32" } },
             unavailable: {},
           }), "stdout");
         }
@@ -1806,6 +1882,9 @@ describe("Modern torque bounds (17/1C) and EP500 60 Nm safety", () => {
     ep600Controller.stageParameter("profile1.boost.torque", 43);
     assert.equal(ep600Controller.getState().stagedValues["profile1.boost.torque"], 43);
     assert.throws(() => ep600Controller.stageParameter("profile1.boost.torque", 85), /verified torque levels/);
+    ep600Controller.stageParameter("profile1.boost.torque-oem", 43);
+    assert.equal(ep600Controller.getState().stagedValues["profile1.boost.torque-oem"], 43);
+    assert.throws(() => ep600Controller.stageParameter("profile1.boost.torque-oem", 85), /verified torque levels/);
   });
 });
 

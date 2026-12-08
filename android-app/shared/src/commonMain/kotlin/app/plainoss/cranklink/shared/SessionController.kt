@@ -195,6 +195,7 @@ class SessionController(private val backend: AppBackend) {
             fun canAutoStage(key: String): Boolean =
                 key in current.values && key !in current.unavailable && current.settings.any { it.name == key && it.writable }
             if (name == "assist-pattern") {
+                val alreadySame = sameValue(setting, current.values[name], normalized) && changes[name] == null
                 val revertingAutoPreset = autoLevels != null && sameValue(setting, current.values[name], normalized)
                 autoLevels?.let { prev ->
                     if (prev.boostTracked && changes["boost-level"] == prev.boostStaged) {
@@ -205,7 +206,7 @@ class SessionController(private val backend: AppBackend) {
                     }
                 }
                 autoLevels = null
-                if (!revertingAutoPreset) {
+                if (!revertingAutoPreset && !alreadySame) {
                     val p = normalized.toIntOrNull()
                     if (p == 2 || p == 3) {
                         val targetBoost = if (p == 2) "2" else "1"

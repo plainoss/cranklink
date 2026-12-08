@@ -1018,7 +1018,8 @@ class SessionControllerTest {
         controller.stage("assist-pattern", "4")
         assertEquals(mapOf("boost-level" to "1"), controller.state.value.staged)
 
-        // Bike starting on Dynamic (2) with custom ratios: staging Explorer (3) then reverting to Dynamic (2) clears all staged edits.
+        // Bike starting on Dynamic (2) with custom ratios: re-staging unchanged Dynamic (2) must not clobber custom ratios,
+        // and staging Explorer (3) then reverting to Dynamic (2) clears all staged edits.
         val customRatioValues = customValues + mapOf(
             "assist-pattern" to "2",
             "boost-level" to "custom (230%)",
@@ -1028,6 +1029,8 @@ class SessionControllerTest {
             .withSnapshotValues(customRatioValues.mapValues { buildJsonObject { put("value", it.value) } })
         val ratioController = SessionController(FakeBackend(ratioSnapshot))
         ratioController.connect()
+        ratioController.stage("assist-pattern", "2")
+        assertTrue(ratioController.state.value.staged.isEmpty())
         ratioController.stage("assist-pattern", "3")
         assertEquals(mapOf("assist-pattern" to "3", "boost-level" to "1", "trail-level" to "1"), ratioController.state.value.staged)
         ratioController.stage("assist-pattern", "2")

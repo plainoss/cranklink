@@ -59,7 +59,7 @@ export function allSettingNames(state: InstrumentState): string[] {
 function SettingListItem({ name, state }: { name: string; state: InstrumentState }) {
   const setting = useSetting(name);
   const descriptionId = useId();
-  const torqueMatch = name.match(/^profile[12]\.(eco|trail|boost)\.torque$/);
+  const torqueMatch = name.match(/^profile[12]\.(eco|trail|boost)\.torque(?:-oem)?$/);
   const torque = torqueMatch
     ? resolveModernTorqueMode(state.identity?.modelSlug, torqueMatch[1] as "eco" | "trail" | "boost", state.torqueBounds, state.liveValues)
     : null;

@@ -137,9 +137,8 @@ export function buildSynchronizedFlashPlan(options: {
   write: boolean;
   prefix: string;
   overrideSingleTarget?: "dcas" | "rx" | null;
-  normalRouting?: boolean;
 }): SyncFlashPlan {
-  const { transport, serial, dcas, rx, write, prefix, overrideSingleTarget, normalRouting } = options;
+  const { transport, serial, dcas, rx, write, prefix, overrideSingleTarget } = options;
   const cleanSerial = serial.replace(/[-:\s]/g, "");
   const backupFile = `${prefix}.settings.backup.json`;
   const writeFlag = write ? " --write" : "";
@@ -170,9 +169,8 @@ export function buildSynchronizedFlashPlan(options: {
 
   // Default: Synchronized Dual-MCU Package (both chips)
   if (transport === "ble" || transport === "sim") {
-    const routingFlag = transport === "ble" && normalRouting ? "--ble-master=normal " : "";
     const journal = `${prefix}.pair.journal.jsonl`;
-    const cmd = `${routingFlag}--expect-serial ${cleanSerial} firmware flash ble-pair --dcas ${shellQuote(dcas.filename)} --rx ${shellQuote(rx.filename)} --expect-dcas-sha256 ${dcas.sha256} --expect-rx-sha256 ${rx.sha256} --journal ${shellQuote(journal)} --backup ${shellQuote(backupFile)}${writeFlag}`;
+    const cmd = `--expect-serial ${cleanSerial} firmware flash ble-pair --dcas ${shellQuote(dcas.filename)} --rx ${shellQuote(rx.filename)} --expect-dcas-sha256 ${dcas.sha256} --expect-rx-sha256 ${rx.sha256} --journal ${shellQuote(journal)} --backup ${shellQuote(backupFile)}${writeFlag}`;
     return {
       mode: "ble-pair",
       description: `${write ? "Synchronized Dual-MCU Flash" : "Dual-MCU Non-Erasing Check"} (DCAS + RX in one serial-bound transaction)`,

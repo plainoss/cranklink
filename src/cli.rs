@@ -1955,6 +1955,7 @@ fn execute_wired_pair(
         "flash wired-pair requires D and M images"
     );
     d.validate_companion(&m)?;
+    crate::rx::validate_image_with_policy(&m, allow_unverified_model)?;
 
     if let Some(exp) = &expect_dcas_sha256 {
         ensure!(
@@ -2673,7 +2674,7 @@ fn execute_ble(cli: Cli, is_json: bool) -> Result<()> {
 fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
     ensure!(
         cli.ble_master != Some(BleRoutingPolicy::Normal),
-        "flash ble-pair requires BLE master routing; --ble-master=normal is not supported for firmware flashing"
+        "flash ble-pair requires BLE master routing; --ble-master=normal is not supported for firmware flashing; use a wired SM-PCE02 connection"
     );
     let Command::Firmware {
         command:
@@ -6941,6 +6942,91 @@ mod cli_tests {
         ));
         assert!(!read_only_command_allowed(&cli.command));
         assert!(!ble_command_allowed(&cli.command));
+    }
+
+    #[test]
+    fn wired_pair_validates_rx_policy_and_bounds_before_opening_port() {
+        let dir = std::env::temp_dir().join(format!(
+            "cranklink-wired-pair-rx-gate-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_d = |series: u8| {
+            let mut d = vec![0xffu8; 128];
+            d[16..19].copy_from_slice(&[0x44, 0, 0]);
+            d[24..28].copy_from_slice(&128u32.to_le_bytes());
+            d[40..44].copy_from_slice(&[series, 0, 4, 1]);
+            d[47..50].copy_from_slice(&[0x44, 0, 0]);
+            d[126..].copy_from_slice(b"et");
+            d
+        };
+        let make_m = |series: u8, len: usize| {
+            let mut m = vec![0xffu8; len];
+            m[..4].copy_from_slice(&(len as u32).to_le_bytes());
+            m[8..12].copy_from_slice(&[0x44, 0, 0, 1]);
+            m[14..19].copy_from_slice(&[series, 0, 0x44, 0, 0]);
+            m[len - 2..].copy_from_slice(b"et");
+            m
+        };
+
+        // Synthetic EP600 (0x30/0x00) D+M companion pair: valid companion headers,
+        // but unverified for RX without --allow-unverified-model.
+        let d_path = dir.join("ep600-d.bin");
+        let m_path = dir.join("ep600-m.bin");
+        std::fs::write(&d_path, make_d(0x30)).unwrap();
+        std::fs::write(&m_path, make_m(0x30, 128)).unwrap();
+
+        let err = execute_wired_pair(
+            Some("nonexistent-port"),
+            None,
+            None,
+            Some("010203040506"),
+            false,
+            WiredPairOptions {
+                dcas: d_path,
+                rx: m_path,
+                expect_dcas_sha256: None,
+                expect_rx_sha256: None,
+                journal: Some(dir.join("j1.jsonl")),
+                backup: Some(dir.join("b1.json")),
+                write: false,
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("--allow-unverified-model"),
+            "{err:#}"
+        );
+
+        // Oversized EP800 RX image (262144 bytes, exceeds 60-byte fast fragment range)
+        // must also fail before opening port.
+        let big_d_path = dir.join("ep800-d.bin");
+        let big_m_path = dir.join("ep800-big-m.bin");
+        std::fs::write(&big_d_path, make_d(0x23)).unwrap();
+        std::fs::write(&big_m_path, make_m(0x23, 262144)).unwrap();
+        let err = execute_wired_pair(
+            Some("nonexistent-port"),
+            None,
+            None,
+            Some("010203040506"),
+            false,
+            WiredPairOptions {
+                dcas: big_d_path,
+                rx: big_m_path,
+                expect_dcas_sha256: None,
+                expect_rx_sha256: None,
+                journal: Some(dir.join("j2.jsonl")),
+                backup: Some(dir.join("b2.json")),
+                write: false,
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("address range"), "{err:#}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

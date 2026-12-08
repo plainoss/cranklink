@@ -130,6 +130,7 @@ export class SessionController {
       bluetoothSystem: null,
       bluetoothSystemSource: null,
       bluetoothMasterSeries: null,
+      bluetoothGatewayName: null,
       bluetoothSystemPrompt: null,
       identity: null,
       units: [],
@@ -455,6 +456,7 @@ export class SessionController {
       bluetoothSystem: null,
       bluetoothSystemSource: null,
       bluetoothMasterSeries: null,
+      bluetoothGatewayName: null,
       bluetoothSystemPrompt: null,
       transport,
       linkLost: false,
@@ -483,6 +485,13 @@ export class SessionController {
           throw new Error(conn.stderr || `Connection failed (${conn.code})`);
         }
         bluetoothOpened = transport === "ble";
+        if (bluetoothOpened) {
+          const connInfo = this.extractFirstJsonObject(conn.stdout);
+          const gatewayName = typeof connInfo?.name === "string" && connInfo.name.trim()
+            ? connInfo.name.trim()
+            : null;
+          this.update({ bluetoothGatewayName: gatewayName });
+        }
       }
 
       if (transport === "ble") await this.detectBluetoothSystem();
@@ -866,11 +875,16 @@ export class SessionController {
     if (this.state.bluetoothMasterSeries !== null && [0x12, 0x21, 0x22].includes(this.state.bluetoothMasterSeries)) {
       return true;
     }
-    const normalGateways = new Set(["SC-E8000", "SC-E7000", "EW-EN100"]);
-    return this.state.units.some((unit) =>
-      (unit.model !== null && normalGateways.has(unit.model))
-      || unit.model_candidates.some((candidate) => normalGateways.has(candidate)),
-    );
+    const gatewayName = this.state.bluetoothGatewayName?.trim().toUpperCase();
+    if (!gatewayName) return false;
+    for (const prefix of ["SC-E8000", "SC-E7000", "EW-EN100"]) {
+      if (gatewayName === prefix) return true;
+      if (gatewayName.startsWith(prefix)) {
+        const next = gatewayName[prefix.length];
+        if (next === "-" || next === " " || next === "_") return true;
+      }
+    }
+    return false;
   }
 
   private bluetoothSessionFlags(): string {
@@ -915,6 +929,7 @@ export class SessionController {
       this.update({
         phase: "disconnected",
         bluetoothDisconnectNotice: wasBluetooth && !cleanupError,
+        bluetoothGatewayName: null,
         transport: null,
         identity: null,
         units: [],
@@ -959,7 +974,7 @@ export class SessionController {
       value = Number(trimmed);
     }
     const model = this.state.identity?.modelSlug;
-    const torqueMatch = name.match(/^profile[12]\.(eco|trail|boost)\.torque$/);
+    const torqueMatch = name.match(/^profile[12]\.(eco|trail|boost)\.torque(?:-oem)?$/);
     if (torqueMatch && !sameValue && isModernModel(model)) {
       const torque = resolveModernTorqueMode(model, torqueMatch[1] as "eco" | "trail" | "boost", this.state.torqueBounds, this.state.liveValues);
       if (torque.kind === "disabled") reject(torque.reason);
@@ -1529,9 +1544,14 @@ export class SessionController {
       this.refuse("firmware", "Complete a non-erasing compatibility check on this drive unit before programming.");
     }
 
+    if (transport === "ble" && (this.state.bluetoothSystem === "di2" || this.isNormalRoutingGateway())) {
+      this.refuse(
+        "firmware",
+        "Bluetooth firmware flashing requires BLE master routing, which is not available on this normal-routing connection. Connect a wired SM-PCE02 USB adapter instead.",
+      );
+    }
+
     const prefix = `fw_${write ? "write" : "check"}_${Date.now()}`;
-    const normalRouting = transport === "ble"
-      && (this.state.bluetoothSystem === "di2" || this.isNormalRoutingGateway());
     const plan = buildSynchronizedFlashPlan({
       transport,
       serial: identity.serial,
@@ -1540,7 +1560,6 @@ export class SessionController {
       write,
       prefix,
       overrideSingleTarget,
-      normalRouting,
     });
 
     // The check enters the bootloaders like a write, so it keeps the flashing
@@ -1662,6 +1681,36 @@ export class SessionController {
     if (this.state.mcpApproval) {
       this.state.mcpApproval.resolve(approved);
     }
+  }
+
+  private extractFirstJsonObject(text: string): any | null {
+    const start = text.indexOf("{");
+    if (start < 0) return null;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === "\"") inString = false;
+        continue;
+      }
+      if (ch === "\"") inString = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.slice(start, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   private extractLastJsonObject(text: string): any | null {
