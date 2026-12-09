@@ -235,8 +235,7 @@ class AndroidUsb(
                         return
                     }
                     if (!queued) {
-                        if (synchronized(lock) { closed || detached || fatalError != null }) return
-                        failPump(classifyPumpFailure("queue"), notifyCallback = true)
+                        classifyPumpFailure("queue")?.let { failPump(it, notifyCallback = true) }
                         return
                     }
                     pending = true
@@ -255,8 +254,7 @@ class AndroidUsb(
                     return
                 }
                 if (completed == null) {
-                    if (synchronized(lock) { closed || detached || fatalError != null }) return
-                    failPump(classifyPumpFailure("wait"), notifyCallback = true)
+                    classifyPumpFailure("wait")?.let { failPump(it, notifyCallback = true) }
                     return
                 }
                 if (completed !== req) continue
@@ -296,13 +294,12 @@ class AndroidUsb(
         }
     }
 
-    private fun classifyPumpFailure(stage: String): String {
-        if (synchronized(lock) { closed || detached || fatalError != null }) {
-            return "SM-PCE02 USB adapter was disconnected (unplugged or lost USB power)."
-        }
+    private fun classifyPumpFailure(stage: String): String? {
+        if (synchronized(lock) { closed || detached || fatalError != null }) return null
         // Brief pause lets UsbHostManager process the kernel uevent before we check deviceList.
         runCatching { Thread.sleep(DISCONNECT_CHECK_MS) }
-        val stillAttached = !synchronized(lock) { detached } && manager.deviceList.containsKey(device.deviceName)
+        if (synchronized(lock) { closed || detached || fatalError != null }) return null
+        val stillAttached = manager.deviceList.containsKey(device.deviceName)
         Log.w("Cranklink", "USB receive $stage failed on ${device.deviceName} (stillAttached=$stillAttached)")
         return if (stillAttached) {
             "SM-PCE02 USB connection was lost; check the USB-C OTG cable and phone battery."
@@ -314,8 +311,9 @@ class AndroidUsb(
     private fun failPump(message: String, notifyCallback: Boolean) {
         val shouldNotify: Boolean
         synchronized(lock) {
+            if (closed) return
             detached = true
-            shouldNotify = notifyCallback && !closed && fatalError == null
+            shouldNotify = notifyCallback && fatalError == null
             if (fatalError == null) fatalError = message
             lock.notifyAll()
         }

@@ -158,11 +158,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val reply = Json.parseToJsonElement(
                     NativeCore.invoke(transport.instance, request.toString(), backupDir.absolutePath),
                 ).jsonObject
-                reply["error"]?.let {
-                    val raw = it.jsonPrimitive.content
-                    Log.w("Cranklink", "native op=$operation error: $raw")
-                    error(raw)
-                }
+                reply["error"]?.let { error(it.jsonPrimitive.content) }
                 reply["result"]?.jsonObject ?: error("The motor returned an empty result.")
             } catch (error: Throwable) {
                 Log.w("Cranklink", "native op=$operation threw: ${error.message}")

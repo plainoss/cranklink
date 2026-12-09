@@ -13,6 +13,8 @@ fun userFacingError(error: String, isUsb: Boolean = false): String {
         } else {
             "The Bluetooth link closed before the bike confirmed it was released. Turn on the bike’s connection mode, then reconnect to read its current settings."
         }
+        USB_CONNECTION_LOST.containsMatchIn(text) ->
+            "The SM-PCE02 USB connection was lost. Check the USB-C OTG cable, phone battery, and bike power, then reconnect."
         USB_UNPLUGGED.containsMatchIn(text) ->
             "The SM-PCE02 USB adapter was disconnected. Plug it back in via USB-C OTG and reconnect to read your bike again."
         USB_WRITE_UNCERTAIN.containsMatchIn(text) ->
@@ -68,6 +70,7 @@ private fun rawError(error: String): String {
 }
 
 private val CLEANUP_UNCONFIRMED = Regex("PC-link stop.*not.*confirmed|stop could not be confirmed|cleanup.*(?:failed|not.*confirmed)", RegexOption.IGNORE_CASE)
+private val USB_CONNECTION_LOST = Regex("SM-PCE02 USB connection was lost", RegexOption.IGNORE_CASE)
 private val USB_UNPLUGGED = Regex("SM-PCE02 USB adapter (?:is closed|was disconnected|disconnected)|SM-PCE02 was unplugged|USB permission (?:denied|required)|no SM-PCE02 USB adapter", RegexOption.IGNORE_CASE)
 private val USB_WRITE_UNCERTAIN = Regex("USB write outcome uncertain|incomplete Android USB write|USB bulk write failed", RegexOption.IGNORE_CASE)
 private val USB_CHARGING_TIMEOUT = Regex("did not finish charging within 90 seconds", RegexOption.IGNORE_CASE)
