@@ -17,7 +17,9 @@ use zeroize::{Zeroize, Zeroizing};
 pub(crate) fn validate_receipt(reply: &[u8], pc: u8, group: u8, opcode: u8) -> Result<()> {
     ensure!(
         reply.len() == 7 && reply[..3] == [pc, group, opcode] && reply[3..] == [0xff; 4],
-        "drive-unit authentication reply rejected, misrouted or malformed; no retry"
+        "drive-unit authentication reply rejected, misrouted or malformed; no retry (expected {pc:02x}/{group:02x}/{opcode:02x} len 7, got len {} reply {})",
+        reply.len(),
+        hex::encode(&reply[..reply.len().min(10)])
     );
     Ok(())
 }

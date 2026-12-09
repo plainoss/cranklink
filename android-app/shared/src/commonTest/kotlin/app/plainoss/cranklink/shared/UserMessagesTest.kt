@@ -16,13 +16,14 @@ class UserMessagesTest {
         assertTrue(userFacingError("unit/gateway rejected BLE group 35 command 00: reply 0035033a00ffffc74dff").contains("SM-PCE02"))
         assertTrue(userFacingError("unit/gateway rejected BLE group 35 command 00: reply 0035033a00ffffc74dff").contains("USB-C OTG"))
         assertTrue(userFacingError("SM-PCE02 was unplugged", isUsb = true).contains("USB-C OTG"))
+        assertTrue(userFacingError("serial write; device outcome may be uncertain: Android USB: java.io.IOException: SM-PCE02 USB connection was lost; check the USB-C OTG cable and phone battery.", isUsb = true).contains("USB-C OTG"))
         assertTrue(userFacingError("USB write outcome uncertain", isUsb = true).contains("Reconnect"))
         assertTrue(userFacingError("cleanup could not be confirmed: USB read timed out", isUsb = true).contains("SM-PCE02 USB"))
     }
 
     @Test
     fun riderWordingIsStableWhenAppliedTwice() {
-        listOf("BLE authentication failed", "BLE response timeout", "Bluetooth disconnected (GATT 8)", "cleanup could not be confirmed: x")
+        listOf("BLE authentication failed", "BLE response timeout", "Bluetooth disconnected (GATT 8)", "cleanup could not be confirmed: x", "SM-PCE02 USB connection was lost; check the USB-C OTG cable and phone battery.")
             .forEach { val once = userFacingError(it); assertEquals(once, userFacingError(once)) }
     }
 

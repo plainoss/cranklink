@@ -10,11 +10,15 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import app.plainoss.cranklink.shared.stripFtdiStatus
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeoutException
 
 internal const val SM_PCE02_VID = 0x1E44
 internal const val SM_PCE02_PID = 0x7151
@@ -68,6 +72,7 @@ class AndroidUsb(
     private var outEndpoint: UsbEndpoint? = null
     private var receiverRegistered = false
     private var pumpThread: Thread? = null
+    private var rxRequest: UsbRequest? = null
     private var closed = false
     private var detached = false
     private var fatalError: String? = null
@@ -77,7 +82,8 @@ class AndroidUsb(
             if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
             val removed = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
             if (removed?.deviceId == device.deviceId) {
-                failPump("SM-PCE02 was unplugged.", notifyCallback = true)
+                Log.w("Cranklink", "USB detach broadcast for ${device.deviceName}")
+                failPump("SM-PCE02 USB adapter was disconnected (unplugged or lost USB power).", notifyCallback = true)
             }
         }
     }
@@ -182,6 +188,7 @@ class AndroidUsb(
                 }
             }
             if (shouldStart) {
+                Log.i("Cranklink", "Opened SM-PCE02 on ${device.deviceName}")
                 thread.start()
             }
         } catch (t: Throwable) {
@@ -193,51 +200,120 @@ class AndroidUsb(
     }
 
     private fun runReceivePump(conn: UsbDeviceConnection, ep: UsbEndpoint) {
-        val buffer = ByteArray(TRANSFER_SIZE)
-        while (true) {
-            synchronized(lock) {
-                if (closed || detached || fatalError != null) return
+        val req = UsbRequest()
+        if (!req.initialize(conn, ep)) {
+            runCatching { req.close() }
+            failPump("Could not initialize SM-PCE02 USB receive request.", notifyCallback = true)
+            return
+        }
+        val shouldRun = synchronized(lock) {
+            if (closed || detached || fatalError != null) {
+                false
+            } else {
+                rxRequest = req
+                true
             }
-            val count = try {
-                conn.bulkTransfer(ep, buffer, buffer.size, PUMP_TIMEOUT_MS)
-            } catch (t: Throwable) {
-                failPump("USB receive failed: ${t.message ?: "error"}", notifyCallback = true)
-                return
-            }
-            if (count > 0) {
-                val stripped = try {
-                    stripFtdiStatus(buffer, count)
-                } catch (t: Throwable) {
-                    failPump(t.message ?: "FTDI UART line error", notifyCallback = true)
-                    return
-                }
-                if (stripped.isEmpty()) continue
+        }
+        if (!shouldRun) {
+            runCatching { req.close() }
+            return
+        }
+        val buffer = ByteBuffer.allocateDirect(TRANSFER_SIZE)
+        val copy = ByteArray(TRANSFER_SIZE)
+        var pending = false
+        try {
+            while (true) {
                 synchronized(lock) {
-                    if (closed || fatalError != null) return
-                    if (stripped.size > RECEIVE_LIMIT - rxQueue.size) {
-                        fatalError = "USB receive queue exceeded 1 MiB; session stopped."
-                        lock.notifyAll()
+                    if (closed || detached || fatalError != null) return
+                }
+                if (!pending) {
+                    buffer.clear()
+                    val queued = try {
+                        req.queue(buffer)
+                    } catch (t: Throwable) {
+                        failPump("USB receive queue failed: ${t.message ?: "error"}", notifyCallback = true)
                         return
                     }
-                    for (b in stripped) rxQueue.addLast(b)
-                    lock.notifyAll()
+                    if (!queued) {
+                        classifyPumpFailure("queue")?.let { failPump(it, notifyCallback = true) }
+                        return
+                    }
+                    pending = true
                 }
-            } else if (count < 0) {
-                // bulkTransfer returns -1 both on timeout and on unplug.
-                val stillAttached = manager.deviceList.containsKey(device.deviceName)
-                if (!stillAttached) {
-                    failPump("SM-PCE02 was unplugged.", notifyCallback = true)
+                val completed = try {
+                    conn.requestWait(PUMP_TIMEOUT_MS.toLong())
+                } catch (_: TimeoutException) {
+                    val stillAttached = manager.deviceList.containsKey(device.deviceName)
+                    if (!stillAttached) {
+                        failPump("SM-PCE02 USB adapter was disconnected (unplugged or lost USB power).", notifyCallback = true)
+                        return
+                    }
+                    continue
+                } catch (t: Throwable) {
+                    failPump("USB receive failed: ${t.message ?: "error"}", notifyCallback = true)
                     return
                 }
+                if (completed == null) {
+                    classifyPumpFailure("wait")?.let { failPump(it, notifyCallback = true) }
+                    return
+                }
+                if (completed !== req) continue
+                pending = false
+                synchronized(lock) {
+                    if (closed || detached || fatalError != null) return
+                }
+                val count = buffer.position()
+                if (count > 0) {
+                    buffer.flip()
+                    buffer.get(copy, 0, count)
+                    val stripped = try {
+                        stripFtdiStatus(copy, count)
+                    } catch (t: Throwable) {
+                        failPump(t.message ?: "FTDI UART line error", notifyCallback = true)
+                        return
+                    }
+                    if (stripped.isEmpty()) continue
+                    synchronized(lock) {
+                        if (closed || fatalError != null) return
+                        if (stripped.size > RECEIVE_LIMIT - rxQueue.size) {
+                            fatalError = "USB receive queue exceeded 1 MiB; session stopped."
+                            lock.notifyAll()
+                            return
+                        }
+                        for (b in stripped) rxQueue.addLast(b)
+                        lock.notifyAll()
+                    }
+                }
             }
+        } finally {
+            synchronized(lock) {
+                if (rxRequest === req) rxRequest = null
+            }
+            if (pending) runCatching { req.cancel() }
+            runCatching { req.close() }
+        }
+    }
+
+    private fun classifyPumpFailure(stage: String): String? {
+        if (synchronized(lock) { closed || detached || fatalError != null }) return null
+        // Brief pause lets UsbHostManager process the kernel uevent before we check deviceList.
+        runCatching { Thread.sleep(DISCONNECT_CHECK_MS) }
+        if (synchronized(lock) { closed || detached || fatalError != null }) return null
+        val stillAttached = manager.deviceList.containsKey(device.deviceName)
+        Log.w("Cranklink", "USB receive $stage failed on ${device.deviceName} (stillAttached=$stillAttached)")
+        return if (stillAttached) {
+            "SM-PCE02 USB connection was lost; check the USB-C OTG cable and phone battery."
+        } else {
+            "SM-PCE02 USB adapter was disconnected (unplugged or lost USB power)."
         }
     }
 
     private fun failPump(message: String, notifyCallback: Boolean) {
         val shouldNotify: Boolean
         synchronized(lock) {
+            if (closed) return
             detached = true
-            shouldNotify = notifyCallback && !closed && fatalError == null
+            shouldNotify = notifyCallback && fatalError == null
             if (fatalError == null) fatalError = message
             lock.notifyAll()
         }
@@ -307,26 +383,30 @@ class AndroidUsb(
         val conn: UsbDeviceConnection?
         val iface: UsbInterface?
         val thread: Thread?
+        val req: UsbRequest?
         synchronized(lock) {
             if (closed) return
             closed = true
             conn = connection
             iface = usbInterface
             thread = pumpThread
+            req = rxRequest
             connection = null
             usbInterface = null
             inEndpoint = null
             outEndpoint = null
             pumpThread = null
+            rxRequest = null
             rxQueue.clear()
             lock.notifyAll()
         }
         unregisterReceiver()
+        runCatching { req?.cancel() }
+        thread?.let { runCatching { it.join(250) } }
         if (conn != null && iface != null) {
             runCatching { conn.releaseInterface(iface) }
         }
         runCatching { conn?.close() }
-        thread?.let { runCatching { it.join(250) } }
     }
 
     private fun unregisterReceiver() {
@@ -346,6 +426,7 @@ class AndroidUsb(
         const val RECEIVE_LIMIT = 1024 * 1024
         const val CONTROL_TIMEOUT_MS = 500
         const val PUMP_TIMEOUT_MS = 50
+        const val DISCONNECT_CHECK_MS = 50L
         val SUPPORTED_REVISIONS = setOf(0x0400, 0x0600, 0x0A00, 0x1000)
         val CONTROLS = listOf(
             0 to 0,

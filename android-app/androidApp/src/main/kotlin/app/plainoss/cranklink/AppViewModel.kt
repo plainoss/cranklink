@@ -10,6 +10,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
@@ -160,6 +161,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 reply["error"]?.let { error(it.jsonPrimitive.content) }
                 reply["result"]?.jsonObject ?: error("The motor returned an empty result.")
             } catch (error: Throwable) {
+                Log.w("Cranklink", "native op=$operation threw: ${error.message}")
                 // Release any retained session before closing a healthy link.
                 // Native failures may already have performed this cleanup.
                 if (error !is LinkageError && transport != null) {

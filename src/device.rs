@@ -528,7 +528,9 @@ impl Session {
         self.target_slot = None;
         self.ack(3, &[protocol | 0x20], 0x23)?;
         sleep(Duration::from_secs(1));
-        let p = self.adapter(4, &[], 0x24)?;
+        let p = self
+            .adapter(4, &[], 0x24)
+            .context("read adapter protocol mode")?;
         let value = *p.first().context("empty protocol reply")?;
         ensure!(
             value & 0xe0 == protocol | 0xa0,
@@ -606,7 +608,9 @@ impl Session {
             hex::encode(&p)
         );
         sleep(Duration::from_secs(1));
-        let p = self.adapter(4, &[], 0x24)?;
+        let p = self
+            .adapter(4, &[], 0x24)
+            .context("read adapter protocol mode")?;
         let value = *p.first().context("empty protocol reply")?;
         ensure!(
             value & 0xe0 == 0x80 && (value & 0x1f) != 0,
@@ -876,8 +880,12 @@ impl Session {
     ) -> Result<Identity> {
         self.require_no_pc_link()?;
         self.require_complete_initialization()?;
-        self.target(slot)?;
-        let mut unit = UnitIdentity::from_reply(slot, self.model_identity(slot)?)?;
+        self.target(slot).context("select motor target slot")?;
+        let mut unit = UnitIdentity::from_reply(
+            slot,
+            self.model_identity(slot)
+                .context("read motor stock identity")?,
+        )?;
         unit.prepare_session(self, allow_component)?;
         if let Some(component) = component {
             if unit.model.is_none() {
@@ -889,7 +897,9 @@ impl Session {
                 "component {component:?} no longer matches slot {slot}"
             );
         }
-        let p = self.adapter(4, &[], 0x24)?;
+        let p = self
+            .adapter(4, &[], 0x24)
+            .context("read adapter protocol mode")?;
         let mode = p.first().copied().context("short protocol reply")?;
         self.pc_slot = mode & 0x1f;
         if self.slave_mode {
@@ -925,7 +935,8 @@ impl Session {
         let reply_slot = self.reply_slot();
         self.wait(Duration::from_secs(3), |f| {
             f.control == 0x48 && f.payload.starts_with(&[reply_slot, 0x32, 0x12, 1])
-        })?;
+        })
+        .context("wait for PC-link start acknowledgement")?;
         self.normal_slot = Some(slot);
         sleep(Duration::from_millis(30));
         if !unit.is_motor() {
@@ -936,19 +947,28 @@ impl Session {
                 rx_version: "not applicable".to_owned(),
             });
         }
-        let cargo = crate::motor_support::read_params(self, slot, unit.model_series)?;
+        let cargo = crate::motor_support::read_params(self, slot, unit.model_series)
+            .context("read motor product attributes")?;
         ensure!(
             !crate::registry::has_product_params(unit.model_series) || cargo.len() >= 7,
             "truncated cargo attribute reply: {}",
             hex::encode(&cargo)
         );
         let dcas_version = if require_versions {
-            version(&self.command(slot, 1, 0x2c, &[0], 0x2e)?)?
+            version(
+                &self
+                    .command(slot, 1, 0x2c, &[0], 0x2e)
+                    .context("read motor application version")?,
+            )?
         } else {
             "unavailable (RX recovery)".to_owned()
         };
         let rx_version = if require_versions {
-            version(&self.command(slot, 1, 0x84, &[1], 0x86)?)?
+            version(
+                &self
+                    .command(slot, 1, 0x84, &[1], 0x86)
+                    .context("read motor RX version")?,
+            )?
         } else {
             "unavailable (RX recovery)".to_owned()
         };
