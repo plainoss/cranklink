@@ -19,6 +19,26 @@ TARGET_SDK = "36"
 MIN_SDK = "26"
 ABIS = {"arm64-v8a", "x86_64"}
 PAGE = 16384
+REQUIRED_JNI_METHODS = {
+    "Lapp/plainoss/cranklink/AndroidUsb;": {
+        ("read", "(II)[B"),
+        ("write", "([BI)I"),
+        ("close", "()V"),
+    },
+    "Lapp/plainoss/cranklink/AndroidGatt;": {
+        ("characteristics", "()Ljava/lang/String;"),
+        ("read", "(I)[B"),
+        ("write", "(I[BZ)V"),
+        ("subscribe", "(I)V"),
+        ("receive", "(J)[B"),
+        ("passkey", "()Ljava/lang/String;"),
+        ("clearPasskey", "()V"),
+        ("close", "()V"),
+    },
+    "Lapp/plainoss/cranklink/NativeCore;": {
+        ("invoke", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+    },
+}
 
 
 def run(*args):
@@ -83,6 +103,44 @@ def native_libraries(names):
     return libraries
 
 
+def check_jni_methods(dexdump_text):
+    """Verify R8 kept every Kotlin/JNI class and method signature called by native code."""
+    found = {}
+    current_class = None
+    in_methods = False
+    pending_name = None
+    for line in dexdump_text.splitlines():
+        if match := re.match(r"^\s*Class descriptor\s*:\s*'([^']+)'", line):
+            current_class = match[1]
+            in_methods = False
+            pending_name = None
+        elif re.match(r"^\s*(?:Direct|Virtual) methods\s*-", line):
+            in_methods = True
+            pending_name = None
+        elif re.match(r"^\s*(?:Static fields|Instance fields|source_file_idx)\b", line):
+            in_methods = False
+            pending_name = None
+        elif in_methods and current_class in REQUIRED_JNI_METHODS:
+            if re.match(r"^\s*#\d+\s*:", line):
+                pending_name = None
+            elif match := re.match(r"^\s*name\s*:\s*'([^']+)'", line):
+                pending_name = match[1]
+            elif match := re.match(r"^\s*type\s*:\s*'([^']+)'", line):
+                if pending_name is not None:
+                    found.setdefault(current_class, set()).add((pending_name, match[1]))
+                    pending_name = None
+    missing = []
+    for cls, methods in sorted(REQUIRED_JNI_METHODS.items()):
+        present = found.get(cls)
+        if present is None:
+            missing.append(f"{cls} (class missing)")
+            continue
+        for name, sig in sorted(methods - present):
+            missing.append(f"{cls}->{name}{sig}")
+    if missing:
+        raise ValueError("Missing JNI symbols in release DEX: " + ", ".join(missing))
+
+
 def certificate_sha256(keytool, bundle):
     cert = run(keytool, "-printcert", "-jarfile", str(bundle), "-rfc")
     encoded = re.search(r"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----", cert, re.S)
@@ -117,6 +175,20 @@ def verify(args):
         raise ValueError("Bundle does not request 16 KB APK page alignment")
 
     with tempfile.TemporaryDirectory() as temp:
+        build_tools = Path(os.environ["ANDROID_HOME"]) / f"build-tools/{os.environ.get('ANDROID_BUILD_TOOLS', '36.0.0')}"
+        dex_dir = Path(temp) / "dex"
+        dex_dir.mkdir()
+        dex_files = []
+        with zipfile.ZipFile(bundle) as archive:
+            for entry in sorted(archive.namelist()):
+                if re.search(r"/dex/classes\d*\.dex$", entry):
+                    target = dex_dir / Path(entry).name
+                    target.write_bytes(archive.read(entry))
+                    dex_files.append(str(target))
+        if not dex_files:
+            raise ValueError("Bundle contains no DEX files")
+        check_jni_methods(run(str(build_tools / "dexdump"), *dex_files))
+
         apks = Path(temp) / "release.apks"
         store_password = Path(temp) / "store-password"
         key_password = Path(temp) / "key-password"
@@ -129,7 +201,7 @@ def verify(args):
             f"--ks-pass=file:{store_password}", f"--key-pass=file:{key_password}")
         with zipfile.ZipFile(apks) as archive:
             archive.extract("universal.apk", temp)
-        zipalign = Path(os.environ["ANDROID_HOME"]) / f"build-tools/{os.environ.get('ANDROID_BUILD_TOOLS', '36.0.0')}/zipalign"
+        zipalign = build_tools / "zipalign"
         packaging = run(str(zipalign), "-c", "-P", "16", "-v", "4", str(Path(temp) / "universal.apk"))
 
     checksum = hashlib.sha256(bundle.read_bytes()).hexdigest()

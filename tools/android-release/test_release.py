@@ -71,6 +71,33 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly"):
             bundle.native_libraries(names + ["base/lib/armeabi-v7a/libcranklink_android.so"])
 
+    def test_requires_all_jni_methods_in_release_dex(self):
+        sections = []
+        for cls, methods in bundle.REQUIRED_JNI_METHODS.items():
+            lines = [
+                f"  Class descriptor  : '{cls}'",
+                "  Instance fields   -",
+                "    #0",
+                "      name          : 'write'",
+                "      type          : 'Ljava/lang/Object;'",
+                "  Virtual methods   -",
+            ]
+            for idx, (name, sig) in enumerate(sorted(methods)):
+                lines.extend([
+                    f"    #{idx}              : (in {cls})",
+                    f"      name          : '{name}'",
+                    f"      type          : '{sig}'",
+                ])
+            lines.append("  source_file_idx   : 1 (SourceFile)")
+            sections.append("\n".join(lines))
+        valid_dump = "\n".join(sections)
+        bundle.check_jni_methods(valid_dump)
+
+        broken_dump = valid_dump.replace("      name          : 'write'\n      type          : '([BI)I'",
+                                         "      name          : 'a'\n      type          : '([BI)I'")
+        with self.assertRaisesRegex(ValueError, r"AndroidUsb;->write\(\[BI\)I"):
+            bundle.check_jni_methods(broken_dump)
+
 
 class Response:
     def __init__(self, value):

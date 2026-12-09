@@ -162,7 +162,9 @@ impl ActiveSession {
                 session.resume_settings_command(needs_master || session.is_master_routing())?;
                 session.start(Some(slot))
             }
-            Self::Usb { session, .. } => session.resume_motor(slot),
+            Self::Usb { session, .. } => session
+                .resume_motor(slot)
+                .context("resume USB motor session"),
         }
     }
 
@@ -669,7 +671,10 @@ fn execute(
             }
         }
         if needs_auth {
-            active.session.authenticate_unit_settings(&live.serial)?;
+            active
+                .session
+                .authenticate_unit_settings(&live.serial)
+                .context("authenticate motor settings")?;
         }
         let report = if operations.is_empty() {
             None
