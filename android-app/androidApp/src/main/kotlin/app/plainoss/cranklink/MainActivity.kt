@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -41,6 +42,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -64,9 +67,9 @@ private val Ink = Color(0xFF1E2925)
 private val Muted = Color(0xFF69756D)
 
 /** The web sidebar's Tuning group, in its order and with its names. */
-private class TuneSection(val id: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+internal class TuneSection(val id: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
-private val TuneSections = listOf(
+internal val TuneSections = listOf(
     TuneSection("geometry", "Bike & Geometry", "Speed, wheel, lights, mounting", Icons.Default.Explore),
     TuneSection("profiles", "Assist Profiles", "Torque and response per mode", Icons.Default.Tune),
     TuneSection("maintenance", "Service & Maintenance", "Service reminders", Icons.Default.Build),
@@ -83,13 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(
-                primary = Pine, onPrimary = Color.White, secondary = Pine,
-                tertiary = Color(0xFF637B43), background = Paper, surface = Color.White,
-                onBackground = Ink, onSurface = Ink, surfaceVariant = Color(0xFFEBEEE7),
-                // Cards default to this container; white keeps them off Material's lavender.
-                surfaceContainerHighest = Color.White,
-            )) {
+            CranklinkTheme {
                 val vm: AppViewModel = viewModel()
                 DisposableEffect(vm) {
                     onUsbIntent = vm::refreshUsbAdapters
@@ -114,8 +111,24 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+internal fun CranklinkTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = Pine, onPrimary = Color.White, secondary = Pine,
+            tertiary = Color(0xFF637B43), background = Paper, surface = Color.White,
+            onBackground = Ink, onSurface = Ink, surfaceVariant = Color(0xFFEBEEE7),
+            // Cards default to this container; white keeps them off Material's lavender.
+            surfaceContainerHighest = Color.White,
+        ),
+        content = content,
+    )
+}
+
+@Composable
 private fun CranklinkApp(vm: AppViewModel, state: AppState) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val openRepo: () -> Unit = { runCatching { uriHandler.openUri(REPO_MORE_OPTIONS_URL) } }
     val preferences = remember { context.getSharedPreferences("safety", android.content.Context.MODE_PRIVATE) }
     var riskAccepted by remember { mutableStateOf(preferences.getBoolean("risk_accepted", false)) }
     if (!riskAccepted) {
@@ -282,6 +295,9 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
                         Text(message, color = Color(0xFF78452A), fontSize = 13.sp)
                         if (state.error != null && state.phase == AppPhase.Disconnected)
                             Text(state.status, color = Color(0xFF78452A), fontSize = 12.sp)
+                        if (state.error != null) {
+                            RepoLink("More options on GitHub", color = Color(0xFF78452A), onClick = openRepo)
+                        }
                         if (!connected && !busy && state.error != null && failedMasterBike != null) {
                             TextButton(
                                 onClick = {
@@ -329,9 +345,10 @@ private fun CranklinkApp(vm: AppViewModel, state: AppState) {
                     },
                     onDemo = { screen = Home; vm.startDemo() },
                     onBackups = { screen = Backup },
+                    onOpenRepo = openRepo,
                 )
-                screen == Home -> OverviewScreen(state, demo, !busy, onOpen = { screen = it }, onRefresh = vm::refresh, onStage = vm.controller::stage, onPreview = vm.controller::preview)
-                else -> TuneScreen(TuneSections.firstOrNull { it.id == screen } ?: TuneSections.first(), state, enabled = !busy, onStage = vm.controller::stage, onPreview = vm.controller::preview)
+                screen == Home -> OverviewScreen(state, demo, !busy, onOpen = { screen = it }, onRefresh = vm::refresh, onStage = vm.controller::stage, onPreview = vm.controller::preview, onOpenRepo = openRepo)
+                else -> TuneScreen(TuneSections.firstOrNull { it.id == screen } ?: TuneSections.first(), state, enabled = !busy, onStage = vm.controller::stage, onPreview = vm.controller::preview, onOpenRepo = openRepo)
             }
         }
     }
@@ -510,6 +527,7 @@ private fun WelcomeScreen(
     onConnectUsb: () -> Unit,
     onDemo: () -> Unit,
     onBackups: () -> Unit,
+    onOpenRepo: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
         PageTitle("Connect to a bike", "Read and change Shimano STEPS drive-unit settings over Bluetooth LE or wired SM-PCE02 USB.")
@@ -527,14 +545,25 @@ private fun WelcomeScreen(
             }
         }
         Text("The demo uses sample settings and does not connect to a bike.", color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
-        TextButton(onClick = onBackups, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("View backups") }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            TextButton(onClick = onBackups) { Text("View backups") }
+            TextButton(onClick = onOpenRepo) {
+                Text("More options on GitHub")
+                Spacer(Modifier.width(5.dp))
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(14.dp))
+            }
+        }
         Text("Experimental software. Changing settings can damage components or void warranties. Available settings depend on the motor model, firmware, and connection.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
     }
 }
 
 @Composable
 private fun OverviewScreen(state: AppState, demo: Boolean, enabled: Boolean, onOpen: (String) -> Unit, onRefresh: () -> Unit, onStage: (String, String) -> Unit,
-                           onPreview: (String, String) -> Result<String?>) {
+                           onPreview: (String, String) -> Result<String?>, onOpenRepo: () -> Unit) {
     val identity = state.identity ?: return
     var editing by remember { mutableStateOf<TuningSetting?>(null) }
     fun editable(name: String) = state.settings.find { it.name == name }
@@ -600,9 +629,12 @@ private fun OverviewScreen(state: AppState, demo: Boolean, enabled: Boolean, onO
         OutlinedButton(onClick = onRefresh, enabled = enabled && state.staged.isEmpty(), modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Read settings again")
         }
-        Text(state.status, color = Muted, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(state.status, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+            RepoLink("More options on GitHub", onClick = onOpenRepo)
+        }
     }
-    editing?.let { SettingEditor(it, state, onStage, onPreview) { editing = null } }
+    editing?.let { SettingEditor(it, state, onStage, onPreview, onOpenRepo) { editing = null } }
 }
 
 @Composable
@@ -644,8 +676,8 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @Composable
-private fun TuneScreen(tuneSection: TuneSection, state: AppState, enabled: Boolean, onStage: (String, String) -> Unit,
-                       onPreview: (String, String) -> Result<String?>) {
+internal fun TuneScreen(tuneSection: TuneSection, state: AppState, enabled: Boolean, onStage: (String, String) -> Unit,
+                       onPreview: (String, String) -> Result<String?>, onOpenRepo: () -> Unit) {
     val section = tuneSection.id
     var profile by rememberSaveable { mutableIntStateOf(1) }
     var editing by remember { mutableStateOf<TuningSetting?>(null) }
@@ -667,21 +699,28 @@ private fun TuneScreen(tuneSection: TuneSection, state: AppState, enabled: Boole
                 }
             }
         }
+        val usbLocked = if (state.identity?.isUsb == false) {
+            filtered.filter { !it.writable && state.bluetoothLockReason(it.name) != null }.map { it.label }
+        } else emptyList()
         val e8000Note = if (section == "geometry") state.identity?.let(::e8000BluetoothSupportNote) else null
         if (e8000Note != null) item {
-            NoticeCard("Available E8000 / E8080 settings", e8000Note)
+            NoticeCard(
+                "Available E8000 / E8080 settings",
+                e8000Note,
+                actionLabel = if (usbLocked.isEmpty()) "More options on GitHub" else null,
+                onAction = if (usbLocked.isEmpty()) onOpenRepo else null,
+            )
         }
         // The caution only makes sense above settings it applies to.
         if (section == "oem" && filtered.isNotEmpty()) item {
             CautionCard("Installation settings and factory limits affect motor operation. Only change values you understand.")
         }
-        val usbLocked = if (state.identity?.isUsb == false) {
-            filtered.filter { !it.writable && state.bluetoothLockReason(it.name) != null }.map { it.label }
-        } else emptyList()
         if (usbLocked.isNotEmpty()) item {
             NoticeCard(
                 "SM-PCE02 USB required for locked settings",
-                "${listText(usbLocked)} can't be changed over this Bluetooth route. Disconnect and connect an SM-PCE02 adapter via USB-C OTG to edit ${if (usbLocked.size == 1) "it" else "them"} directly here.",
+                "${listText(usbLocked)} can't be changed over this Bluetooth route. Connect an SM-PCE02 via USB-C OTG to edit ${if (usbLocked.size == 1) "it" else "them"} here.",
+                actionLabel = "More options on GitHub",
+                onAction = onOpenRepo,
             )
         }
         if (filtered.isEmpty()) item {
@@ -718,17 +757,17 @@ private fun TuneScreen(tuneSection: TuneSection, state: AppState, enabled: Boole
         } else items(filtered, key = { it.name }) { spec -> SettingCard(spec, state, enabled, onUndo = { undo(spec) }) { editing = spec } }
         item { Text("Edits are staged until you review and save them.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp)) }
     }
-    editing?.let { SettingEditor(it, state, onStage, onPreview) { editing = null } }
+    editing?.let { SettingEditor(it, state, onStage, onPreview, onOpenRepo) { editing = null } }
 }
 
 @Composable
 private fun SettingEditor(setting: TuningSetting, state: AppState, onStage: (String, String) -> Unit,
-                          onPreview: (String, String) -> Result<String?>, onDone: () -> Unit) {
+                          onPreview: (String, String) -> Result<String?>, onOpenRepo: () -> Unit, onDone: () -> Unit) {
     // Assist speed can only go as high as a region this connection may select.
     val sliderMax = if (setting.name == "speed-limit") state.reachableSpeedMax()?.coerceIn(setting.displayMin, setting.displayMax) else null
     val destinationUsbHint = if (setting.name == "speed-limit") state.bluetoothLockReason("destination") else null
     EditSettingDialog(setting, state.staged[setting.name] ?: state.values[setting.name] ?: "", state.identity?.modelSlug,
-        sliderMax = sliderMax, destinationUsbHint = destinationUsbHint, preview = { value -> onPreview(setting.name, value) },
+        sliderMax = sliderMax, destinationUsbHint = destinationUsbHint, onOpenRepo = onOpenRepo, preview = { value -> onPreview(setting.name, value) },
         onDismiss = onDone, onStage = { value -> onStage(setting.name, value); onDone() },
         onUndo = if (setting.name in state.staged) { { onStage(setting.name, state.values[setting.name] ?: ""); onDone() } } else null)
 }
@@ -780,6 +819,7 @@ private fun displayValue(setting: TuningSetting, value: String, model: String?):
 @Composable
 private fun EditSettingDialog(setting: TuningSetting, current: String, model: String?, sliderMax: Double? = null,
                               destinationUsbHint: String? = null,
+                              onOpenRepo: () -> Unit = {},
                               preview: (String) -> Result<String?> = { Result.success(null) },
                               onDismiss: () -> Unit, onStage: (String) -> Unit, onUndo: (() -> Unit)?) {
     var value by remember(setting.name) { mutableStateOf(setting.inputText(current)) }
@@ -838,11 +878,14 @@ private fun EditSettingDialog(setting: TuningSetting, current: String, model: St
             if (effect != null) Text(effect, color = Pine, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             if (setting.name == "speed-limit") {
                 if (destinationUsbHint != null) {
-                    Text(
-                        "Market region is locked over Bluetooth on this bike. Connect an SM-PCE02 via USB-C OTG to change region and unlock higher speed ranges.",
-                        color = Color(0xFF8A5A14),
-                        fontSize = 12.sp,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Market region is locked over Bluetooth. Connect an SM-PCE02 via USB-C OTG to unlock higher speeds.",
+                            color = Color(0xFF8A5A14),
+                            fontSize = 12.sp,
+                        )
+                        RepoLink("More options on GitHub", color = Color(0xFF8A5A14), onClick = onOpenRepo)
+                    }
                 } else {
                     Text("If your market region doesn't allow this speed, the region switches to one that does. You'll see both changes in the review before saving.", color = Muted, fontSize = 12.sp)
                 }
@@ -1007,11 +1050,37 @@ private fun CautionCard(message: String) {
 }
 
 @Composable
-private fun NoticeCard(title: String, message: String) {
+private fun RepoLink(label: String, color: Color = Pine, onClick: () -> Unit) {
+    Row(
+        Modifier.minimumInteractiveComponentSize().clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = color, modifier = Modifier.size(13.dp))
+    }
+}
+
+@Composable
+private fun NoticeCard(
+    title: String,
+    message: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val hasAction = actionLabel != null && onAction != null
     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EDDF))) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(
+            Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = if (hasAction) 6.dp else 18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (hasAction) 4.dp else 7.dp),
+        ) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Pine)
             Text(message, fontSize = 12.sp, color = Muted, lineHeight = 18.sp)
+            if (hasAction) {
+                RepoLink(actionLabel!!, onClick = onAction!!)
+            }
         }
     }
 }

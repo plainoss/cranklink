@@ -8,6 +8,16 @@
 
 The project began as the recovery of a bricked EP800-CRG motor that official tools and dealer service could not restore. It is unofficial and not made or endorsed by Shimano.
 
+> [!WARNING]
+> Writing settings or firmware can permanently damage motors, displays or batteries, and voids warranties. Raising the assist speed limit can make your bike illegal to ride on public roads where you live. Use at your own risk.
+
+<a id="coding-agent"></a>
+
+> [!TIP]
+> **Easiest way:** use the [web app](#web-app) or [Android app](#android-app).
+>
+> **Most powerful / advanced way:** point a coding agent harness—such as OpenCode, Antigravity, Codex, Claude Code, or similar—at `https://github.com/plainoss/cranklink` and ask it for what you need (connecting to your bike, backing up settings, changing parameters, or troubleshooting). This unlocks the full command line and offline tooling not exposed in the web or Android UIs, and because real-bike testing has only covered two motors so far (`DU-EP800-CRG` and `DU-E8000` reads), an agent can also inspect live responses, adapt the code to your motor if needed, or help diagnose and fix issues directly.
+
 ## What you can change
 
 - **Market region:** the sales market the motor is set for, which sets its maximum assist speed. Works over Bluetooth and wired.
@@ -20,11 +30,6 @@ The project began as the recovery of a bricked EP800-CRG motor that official too
 - **Internal gear hub and Di2 battery:** hub adjustment and multi-shift limits.
 
 Not sure your parts are covered? See [Supported parts](#supported-parts).
-
-## Before you change anything
-
-> [!WARNING]
-> Writing settings or firmware can permanently damage motors, displays or batteries, and voids warranties. Raising the assist speed limit can make your bike illegal to ride on public roads where you live. Use at your own risk.
 
 ## Get started
 

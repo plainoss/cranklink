@@ -495,9 +495,9 @@ fun AppState.bluetoothLockReason(settingName: String): String? {
         (!e8000AllowsReg && settingName in setOf("destination", "tire-circumference"))
     if (!locked) return null
     return if (isE8000 && settingName in setOf("destination", "tire-circumference")) {
-        "Locked over Bluetooth on DU-E8000 firmware 4.9.0+. Plug in an SM-PCE02 via USB-C OTG to change."
+        "Locked over Bluetooth (4.9.0+). Use SM-PCE02 USB-C OTG, or check GitHub."
     } else {
-        "Locked over normal Bluetooth routing. Plug in an SM-PCE02 via USB-C OTG to change."
+        "Locked over normal Bluetooth. Use SM-PCE02 USB-C OTG, or check GitHub."
     }
 }
 

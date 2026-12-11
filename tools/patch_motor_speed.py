@@ -52,6 +52,11 @@ STOCK_IMAGES = {
 ORIGINAL_PREAMBLE = bytes.fromhex("00b501000800c0b2002805d0")
 # Profiles whose patched image has been flashed and run on a physical motor.
 PHYSICALLY_TESTED = frozenset({"ep800-4.2.0"})
+EXPERIMENTAL_WARNING = (
+    "WARNING: Firmware patching and flashing are highly experimental and can permanently brick your motor "
+    "(even unrecoverable by dealer tools). Confirm the user explicitly understands and accepts this risk "
+    "before flashing a patched image."
+)
 
 MOTOR_SERIES_NAMES = {
     0x23: "DU-EP800 / DU-EP800-CRG",
@@ -610,7 +615,8 @@ def verify_in_emulator(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Shimano STEPS Firmware Speed Limit Patcher and Emulator Verification Tool"
+        description="Shimano STEPS Firmware Speed Limit Patcher and Emulator Verification Tool",
+        epilog=EXPERIMENTAL_WARNING,
     )
     parser.add_argument("-i", "--input", required=True, type=Path, help="Input firmware file (.bin or .dat)")
     parser.add_argument("-o", "--output", required=True, type=Path, help="Output patched firmware file (.bin or .dat)")
@@ -654,6 +660,12 @@ def main():
         output_bytes = patched_plain
 
     physically_tested = meta["profile_id"] in PHYSICALLY_TESTED
+    warning_text = EXPERIMENTAL_WARNING
+    if not physically_tested:
+        warning_text += (
+            f" Patched {meta['model']} v{meta['version']} images have not been run on a physical motor; "
+            "only EP800 D4.2.0.0 has."
+        )
     result = {
         "input_file": str(args.input),
         "output_file": str(args.output),
@@ -661,6 +673,8 @@ def main():
         "firmware_metadata": meta,
         "patch_info": patch_info,
         "physically_tested": physically_tested,
+        "experimental": True,
+        "warning": warning_text,
     }
 
     if args.verify:
@@ -680,9 +694,7 @@ def main():
         os.replace(temporary, args.output)
     finally:
         temporary.unlink(missing_ok=True)
-    if not physically_tested:
-        print(f"Warning: patched {meta['model']} v{meta['version']} images have not been run on a physical motor; "
-              "only EP800 D4.2.0.0 has.", file=sys.stderr)
+    print(warning_text, file=sys.stderr)
 
     if args.json:
         import json

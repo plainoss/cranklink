@@ -6,12 +6,13 @@
  */
 
 import { Cog, Compass, ShieldCheck, Sliders, Wrench } from "lucide-react";
-import { Alert, NumberField, Tabs, ToggleButton, ToggleButtonGroup } from "@heroui/react";
+import { Alert, Link, NumberField, Tabs, ToggleButton, ToggleButtonGroup } from "@heroui/react";
 import type { InstrumentState } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
 import type { TuneCategory } from "../../navigation.ts";
 import { TIRE_PRESETS, clampSettingValue, resolveModernTorqueMode, settingAcceptsValue } from "../../domain/schema.ts";
-import { e8000SettingsSupportDescription } from "../../domain/motorIdentity.ts";
+import { e8000SettingsSupportDescription, normalBleRoutingLimitationDescription } from "../../domain/motorIdentity.ts";
+import { REPO_MORE_OPTIONS_URL } from "../../domain/errors.ts";
 import {
   SettingsProvider,
   SettingsSection,
@@ -53,6 +54,15 @@ export function TuneView({ state, controller, category, query }: TuneViewProps) 
     state.transport,
     state.identity?.dcasVersion,
   );
+  const normalBleLimitationText = state.identity?.isMotor
+    ? normalBleRoutingLimitationDescription(
+        state.identity.modelSlug,
+        state.transport,
+        state.bluetoothSystem,
+        state.bluetoothMasterSeries,
+        state.bluetoothGatewayName,
+      )
+    : null;
 
   return (
     <SettingsProvider value={{ state, controller, query }}>
@@ -62,7 +72,28 @@ export function TuneView({ state, controller, category, query }: TuneViewProps) 
             <Alert.Indicator />
             <Alert.Content>
               <Alert.Title>Available E8000 / E8080 settings</Alert.Title>
-              <Alert.Description>{e8000SupportText}</Alert.Description>
+              <Alert.Description>
+                {e8000SupportText}{" "}
+                <Link href={REPO_MORE_OPTIONS_URL} target="_blank" rel="noreferrer" className="text-xs" data-testid="e8000-repo-link">
+                  More options on GitHub
+                  <Link.Icon />
+                </Link>
+              </Alert.Description>
+            </Alert.Content>
+          </Alert>
+        )}
+        {!e8000SupportText && normalBleLimitationText && (category === "geometry" || category === "all" || searching) && (
+          <Alert status="default" data-testid="normal-ble-routing-support">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>Limited Bluetooth connection</Alert.Title>
+              <Alert.Description>
+                {normalBleLimitationText}{" "}
+                <Link href={REPO_MORE_OPTIONS_URL} target="_blank" rel="noreferrer" className="text-xs" data-testid="ble-limitation-repo-link">
+                  More options on GitHub
+                  <Link.Icon />
+                </Link>
+              </Alert.Description>
             </Alert.Content>
           </Alert>
         )}

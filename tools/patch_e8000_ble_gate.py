@@ -21,6 +21,12 @@ if str(SIM_DIR) not in sys.path:
 from patch_motor_speed import decode_container, encode_container, is_container, read_bounded
 
 MN101_BASE = 0x4000
+EXPERIMENTAL_WARNING = (
+    "WARNING: DU-E8000 firmware patching and flashing are highly experimental "
+    "(ProtocolVerified only, physically_tested: false), have no documented hardware recovery path, "
+    "and can permanently brick your motor. Confirm the user explicitly understands and accepts "
+    "this risk before flashing a patched image."
+)
 
 STOCK_PROFILES = {
     "du-e8000-d-4.10.0-b1": {
@@ -291,6 +297,8 @@ def run_patch(
         "version": profile["version"],
         "board": profile["board"],
         "physically_tested": False,
+        "experimental": True,
+        "warning": EXPERIMENTAL_WARNING,
         "input_file": str(input_path),
         "output_file": str(output_path),
         "format": "encrypted_dat" if out_is_dat else "raw_bin",
@@ -306,7 +314,8 @@ def run_patch(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Patch DUE8000-D.4.10.0 to allow display-slot BLE regulation writes"
+        description="Patch DUE8000-D.4.10.0 to allow display-slot BLE regulation writes",
+        epilog=EXPERIMENTAL_WARNING,
     )
     parser.add_argument("-i", "--input", required=True, type=Path, help="Input firmware (.bin or .dat)")
     parser.add_argument("-o", "--output", required=True, type=Path, help="Output patched firmware (.bin or .dat)")
@@ -339,12 +348,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Error: {error}", file=sys.stderr)
         return 1
 
+    print(EXPERIMENTAL_WARNING, file=sys.stderr)
     if not args.json:
-        print(
-            "Warning: DU-E8000 flashing is ProtocolVerified only (physically_tested: false) "
-            "and has no documented hardware recovery path.",
-            file=sys.stderr,
-        )
         print(
             f"Patched {report['model']} v{report['version']} Board {report['board']} ({report['profile']}):"
         )

@@ -173,4 +173,20 @@ class AppSmokeTest {
         assertFalse(disconnected, disconnected.contains("NoSuchMethod"))
         gatt.close()
     }
+
+    @Test fun welcomeAndErrorBannerOfferGitHubOptionsLink() {
+        if (ui.onAllNodesWithText("I understand").fetchSemanticsNodes().isNotEmpty()) {
+            ui.onNodeWithText("I understand").performClick()
+        }
+        ui.onNodeWithText("More options on GitHub").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Open demo").performScrollTo().performClick()
+        val row = hasText("Bike & Geometry") and isEnabled()
+        ui.waitUntil(5_000) { ui.onAllNodes(row).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(row).performScrollTo().performClick()
+        ui.runOnIdle {
+            val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[AppViewModel::class.java]
+            vm.controller.stage("destination", "99")
+        }
+        ui.onNodeWithText("More options on GitHub").assertIsDisplayed()
+    }
 }

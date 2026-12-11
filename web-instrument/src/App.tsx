@@ -17,6 +17,7 @@ import {
 } from "./navigation.ts";
 import { useMediaQuery } from "./hooks.ts";
 import { friendlyMotorName } from "./domain/motorIdentity.ts";
+import { REPO_MORE_OPTIONS_URL } from "./domain/errors.ts";
 import { unwritableNotice } from "./domain/settingFormat.ts";
 import { ConnectView } from "./components/views/ConnectView.tsx";
 import { DisconnectedView } from "./components/views/DisconnectedView.tsx";
@@ -345,6 +346,16 @@ export function App({ controller }: AppProps) {
   const sidebarFooter = (
     <div className="flex flex-col gap-1">
       <Separator className="mb-1" />
+      <Link
+        href={REPO_MORE_OPTIONS_URL}
+        target="_blank"
+        rel="noreferrer"
+        data-testid={isDesktop ? "link-sidebar-repo" : "link-drawer-repo"}
+        className="w-full flex items-center gap-2 rounded-lg px-3 min-h-[44px] lg:min-h-[38px] text-sm text-muted hover:text-foreground hover:bg-surface-secondary no-underline transition-colors"
+      >
+        <span>More options on GitHub</span>
+        <Link.Icon />
+      </Link>
       <Button
         variant="ghost"
         fullWidth
