@@ -33,8 +33,12 @@ export function isUncertainOutcome(error: string, uncertainOutcome?: boolean): b
   return uncertainOutcome === true || OUTCOME_UNCERTAIN.test(error);
 }
 
+/** Repository root for CLI, firmware utilities, and additional motor options. */
+export const REPO_URL = "https://github.com/plainoss/cranklink";
+/** Direct link to the README section on using a coding agent / CLI for more options and troubleshooting. */
+export const REPO_MORE_OPTIONS_URL = `${REPO_URL}#coding-agent`;
 /** README steps for a motor stuck in its bootloader; recovery runs only in the CLI. */
-export const RECOVERY_URL = "https://github.com/plainoss/cranklink#recover-a-motor-stuck-in-bootloader-mode";
+export const RECOVERY_URL = `${REPO_URL}#recover-a-motor-stuck-in-bootloader-mode`;
 
 /** Flash progress lines and the rules around the CLI's warning only bury it here. */
 const TERMINAL_NOISE = /^(?:Programming \d+\/\d+ bytes \(\d+%\)|=+)[ \t]*(?:\n|$)/gm;

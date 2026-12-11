@@ -445,8 +445,13 @@ class PatcherInputTests(unittest.TestCase):
                 patcher.main()
             # A .dat output is an encrypted container around the patched image.
             self.assertEqual(patcher.decode_container(output.read_bytes()), patch_binary(self.image(), 6000)[0])
-            self.assertFalse(json.loads(stdout.getvalue())["physically_tested"])
+            report = json.loads(stdout.getvalue())
+            self.assertFalse(report["physically_tested"])
+            self.assertTrue(report["experimental"])
+            self.assertIn("highly experimental", report["warning"])
+            self.assertIn("permanently brick", report["warning"])
             self.assertIn("not been run on a physical motor", stderr.getvalue())
+            self.assertIn("permanently brick", stderr.getvalue())
             self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["DUEP800-D.4.2.0.dat", "source.bin"])
 
     def test_cli_unknown_firmware_fails_without_output(self):

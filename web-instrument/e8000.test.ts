@@ -6,10 +6,11 @@ import {
   detectMotorIdentity,
   e8000AllowsNormalBleRegulationWrites,
   e8000SettingsSupportDescription,
+  normalBleRoutingLimitationDescription,
 } from "./src/domain/motorIdentity.ts";
 import { enrichSchema } from "./src/domain/schema.ts";
 import { formatValue, unwritableValues } from "./src/domain/settingFormat.ts";
-import { describeFailure, userFacingError } from "./src/domain/errors.ts";
+import { describeFailure, REPO_MORE_OPTIONS_URL, userFacingError } from "./src/domain/errors.ts";
 
 const rawSchema = (model: "e8000" | "e8000-pre41") => JSON.parse(fs.readFileSync(new URL(`./schemas/${model}.json`, import.meta.url), "utf8"));
 
@@ -389,6 +390,17 @@ describe("E8000 region-based assist speed", () => {
     }
     const overviewSrc = fs.readFileSync(new URL("./src/components/views/OverviewView.tsx", import.meta.url), "utf8");
     assert.match(overviewSrc, /setting\.name\.startsWith\("profile1\."\)/);
+  });
+
+  it("points limitation and error links to the coding-agent section and describes normal BLE routing limits", () => {
+    assert.equal(REPO_MORE_OPTIONS_URL, "https://github.com/plainoss/cranklink#coding-agent");
+    assert.match(
+      normalBleRoutingLimitationDescription("ep800-crg", "ble", "steps", 0x21, "SC-E7000")!,
+      /SM-PCE02/,
+    );
+    assert.equal(normalBleRoutingLimitationDescription("e8000", "ble", "steps", 0x12, "SC-E8000"), null);
+    assert.equal(normalBleRoutingLimitationDescription("ep800-crg", "usb", "steps", 0x21, "SC-E7000"), null);
+    assert.equal(normalBleRoutingLimitationDescription("ep800-crg", "ble", "steps", 0x23, "SC-EM800"), null);
   });
 });
 

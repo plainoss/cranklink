@@ -34,6 +34,7 @@ import {
   CATALOG_NAME,
   detectDeviceIdentity,
   e8000AllowsNormalBleRegulationWrites,
+  isNormalRoutingGateway as matchesNormalRoutingGateway,
   isMotorStock,
   isModernModel,
   parseFirmwareVersion,
@@ -872,19 +873,7 @@ export class SessionController {
   }
 
   private isNormalRoutingGateway(): boolean {
-    if (this.state.bluetoothMasterSeries !== null && [0x12, 0x21, 0x22].includes(this.state.bluetoothMasterSeries)) {
-      return true;
-    }
-    const gatewayName = this.state.bluetoothGatewayName?.trim().toUpperCase();
-    if (!gatewayName) return false;
-    for (const prefix of ["SC-E8000", "SC-E7000", "EW-EN100"]) {
-      if (gatewayName === prefix) return true;
-      if (gatewayName.startsWith(prefix)) {
-        const next = gatewayName[prefix.length];
-        if (next === "-" || next === " " || next === "_") return true;
-      }
-    }
-    return false;
+    return matchesNormalRoutingGateway(this.state.bluetoothMasterSeries, this.state.bluetoothGatewayName);
   }
 
   private bluetoothSessionFlags(): string {

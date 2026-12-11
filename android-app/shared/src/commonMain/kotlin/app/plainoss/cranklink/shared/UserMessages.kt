@@ -1,5 +1,10 @@
 package app.plainoss.cranklink.shared
 
+/** GitHub repository with CLI tools, firmware utilities, and additional motor options. */
+const val REPO_URL = "https://github.com/plainoss/cranklink"
+/** Direct link to the README section on using a coding agent / CLI for more options and troubleshooting. */
+const val REPO_MORE_OPTIONS_URL = "$REPO_URL#coding-agent"
+
 /**
  * Rider-facing wording for native and Bluetooth failures, matching the web app's
  * web-instrument/src/domain/errors.ts. Unrecognised errors keep their cause, minus

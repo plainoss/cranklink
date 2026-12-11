@@ -5,7 +5,7 @@
 import { Alert, Button, CloseButton, Link } from "@heroui/react";
 import type { InstrumentState } from "../types.ts";
 import type { SessionController } from "../core/sessionController.ts";
-import { describeFailure, RECOVERY_URL } from "../domain/errors.ts";
+import { describeFailure, RECOVERY_URL, REPO_MORE_OPTIONS_URL } from "../domain/errors.ts";
 
 interface FailureBannerProps {
   state: InstrumentState;
@@ -46,30 +46,34 @@ export function FailureBanner({ state, controller, onShowDiagnostics }: FailureB
         <Alert.Title>{failure.title}</Alert.Title>
         {failure.outcome && <p className="mt-1 text-sm font-medium" data-testid="error-outcome">{failure.outcome}</p>}
         <Alert.Description className="whitespace-pre-line [overflow-wrap:anywhere]">{failure.message}</Alert.Description>
-        {(connected || failure.critical) && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            {/* Reading or reconnecting would talk to a motor that may be in its bootloader. */}
-            {failure.critical ? (
-              <Link href={RECOVERY_URL} target="_blank" rel="noreferrer" className="text-sm" data-testid="error-recovery-steps">
-                Recovery steps
-                <Link.Icon />
-              </Link>
-            ) : linkLost ? (
-              <Button size="sm" isDisabled={busy} onPress={() => controller.reconnect().catch(() => {})} data-testid="btn-error-reconnect">
-                Reconnect
-              </Button>
-            ) : !["connect", "stage"].includes(state.failure.kind) ? (
-              <Button size="sm" isDisabled={busy} onPress={() => controller.readAllParameters().catch(() => {})} data-testid="btn-error-read">
-                Read settings from bike
-              </Button>
-            ) : null}
-            {onShowDiagnostics && (
-              <Button variant="tertiary" size="sm" onPress={onShowDiagnostics}>
-                View details
-              </Button>
-            )}
-          </div>
-        )}
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          {/* Reading or reconnecting would talk to a motor that may be in its bootloader. */}
+          {failure.critical ? (
+            <Link href={RECOVERY_URL} target="_blank" rel="noreferrer" className="text-sm" data-testid="error-recovery-steps">
+              Recovery steps
+              <Link.Icon />
+            </Link>
+          ) : connected && linkLost ? (
+            <Button size="sm" isDisabled={busy} onPress={() => controller.reconnect().catch(() => {})} data-testid="btn-error-reconnect">
+              Reconnect
+            </Button>
+          ) : connected && !["connect", "stage"].includes(state.failure.kind) ? (
+            <Button size="sm" isDisabled={busy} onPress={() => controller.readAllParameters().catch(() => {})} data-testid="btn-error-read">
+              Read settings from bike
+            </Button>
+          ) : null}
+          {onShowDiagnostics && (
+            <Button variant="tertiary" size="sm" onPress={onShowDiagnostics}>
+              View details
+            </Button>
+          )}
+          {!failure.critical && (
+            <Link href={REPO_MORE_OPTIONS_URL} target="_blank" rel="noreferrer" className="text-xs" data-testid="error-repo-link">
+              More options on GitHub
+              <Link.Icon />
+            </Link>
+          )}
+        </div>
       </Alert.Content>
       <CloseButton aria-label="Dismiss error" onPress={() => controller.dismissError()} />
     </Alert>

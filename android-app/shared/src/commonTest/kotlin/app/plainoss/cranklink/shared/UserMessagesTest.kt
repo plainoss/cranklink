@@ -45,4 +45,9 @@ class UserMessagesTest {
             saveFailureOutcome("batch stopped at operation 1; 0 completed operations remain applied; inspect /x: no", listOf("A", "B")))
         assertNull(saveFailureOutcome("BLE response timeout", listOf("A")))
     }
+
+    @Test
+    fun repoMoreOptionsLinkPointsDirectlyToCodingAgentSection() {
+        assertEquals("https://github.com/plainoss/cranklink#coding-agent", REPO_MORE_OPTIONS_URL)
+    }
 }

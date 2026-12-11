@@ -1,5 +1,8 @@
 # Motor firmware speed-limit patcher
 
+> [!WARNING]
+> **Highly experimental:** Firmware patching and flashing can permanently brick a motor (even unrecoverable by dealer tools). Only `DU-EP800-CRG` D4.2.0.0 has ever been flashed on physical hardware; all other profiles are untested on real bikes. Do not flash patched firmware unless you understand and accept the risk of permanent motor damage.
+
 `tools/patch_motor_speed.py` changes the highest assist speed that supported D
 firmware (the motor's communication-processor firmware; see [terms](../README.md#terms))
 will accept. It works offline with raw `.bin` images and encrypted

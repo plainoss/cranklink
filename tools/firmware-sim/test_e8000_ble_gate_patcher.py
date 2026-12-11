@@ -1,12 +1,16 @@
 """Unit and simulator tests for tools/patch_e8000_ble_gate.py."""
 
+import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent
 if str(TOOLS_DIR) not in sys.path:
@@ -89,6 +93,36 @@ class E8000BleGatePatcherSyntheticTests(unittest.TestCase):
             self.assertEqual(out.read_bytes(), b"updated")
             self.assertEqual(sorted(p.name for p in tmp_dir.iterdir()), ["in.bin", "out.bin"])
 
+    def test_experimental_bricking_warning_is_explicit(self):
+        self.assertIn("highly experimental", gate_patcher.EXPERIMENTAL_WARNING)
+        self.assertIn("permanently brick", gate_patcher.EXPERIMENTAL_WARNING)
+        self.assertIn("no documented hardware recovery", gate_patcher.EXPERIMENTAL_WARNING)
+        img = bytes(synthetic_e8000_image())
+        synthetic_profile = {
+            "model": "DU-E8000",
+            "version": "4.10.0.0",
+            "series": 0x12,
+            "unit": 0x00,
+            "board": 1,
+            "size": len(img),
+            "sha256": hashlib.sha256(img).hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "in.bin"
+            out = Path(tmp) / "out.bin"
+            inp.write_bytes(img)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(
+                gate_patcher, "identify_stock_image", return_value=("synthetic-e8000", synthetic_profile)
+            ), redirect_stdout(stdout), redirect_stderr(stderr):
+                code = gate_patcher.main(["-i", str(inp), "-o", str(out), "--json"])
+            self.assertEqual(code, 0)
+            report = json.loads(stdout.getvalue())
+            self.assertTrue(report["experimental"])
+            self.assertIn("highly experimental", report["warning"])
+            self.assertIn("permanently brick", report["warning"])
+            self.assertIn("permanently brick", stderr.getvalue())
+
 
 @unittest.skipUnless(
     os.environ.get("CRANKLINK_DU_E8000_DAT") or os.environ.get("CRANKLINK_DU_E8000_IMAGE"),
@@ -120,6 +154,9 @@ class StockDuE8000GatePatcherTests(unittest.TestCase):
             report = json.loads(proc.stdout)
             self.assertEqual(report["version"], "4.10.0.0")
             self.assertFalse(report["physically_tested"])
+            self.assertTrue(report["experimental"])
+            self.assertIn("permanently brick", report["warning"])
+            self.assertIn("permanently brick", proc.stderr)
             self.assertTrue(report["verified"])
             self.assertEqual(report["verification"]["status"], "passed")
             self.assertEqual(report["verification"]["display_slot_nvm_commits"], 2)

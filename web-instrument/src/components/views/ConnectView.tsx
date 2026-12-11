@@ -4,7 +4,7 @@ import { Alert, Button, Card, Checkbox, Chip, Disclosure, Link } from "@heroui/r
 import type { InstrumentState, SimulatedModel, FaultInjectionType } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
 import { checkBluetoothAvailability, detectPlatform, preferredTransport, type PlatformInfo } from "../../core/platform.ts";
-import { describeFailure } from "../../domain/errors.ts";
+import { describeFailure, REPO_MORE_OPTIONS_URL } from "../../domain/errors.ts";
 import { OptionSelect } from "../ui/OptionSelect.tsx";
 
 const DOCS_URL = "https://github.com/plainoss/cranklink/tree/main/web-instrument#browser-instrument";
@@ -101,9 +101,15 @@ export function ConnectView({ state, controller, onOpenWarning, onOpenDiagnostic
               <Alert.Title>{failure.title}</Alert.Title>
               {failure.outcome && <p className="mt-1 text-sm font-medium" data-testid="error-outcome">{failure.outcome}</p>}
               <Alert.Description className="[overflow-wrap:anywhere]">{failure.message}</Alert.Description>
-              <Button variant="tertiary" size="sm" className="mt-3" onPress={onOpenDiagnostics} data-testid="btn-connect-diagnostics">
-                View details &amp; logs
-              </Button>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Button variant="tertiary" size="sm" onPress={onOpenDiagnostics} data-testid="btn-connect-diagnostics">
+                  View details &amp; logs
+                </Button>
+                <Link href={REPO_MORE_OPTIONS_URL} target="_blank" rel="noreferrer" className="text-xs" data-testid="connect-error-repo-link">
+                  More options on GitHub
+                  <Link.Icon />
+                </Link>
+              </div>
             </Alert.Content>
           </Alert>
         )}
@@ -297,6 +303,11 @@ export function ConnectView({ state, controller, onOpenWarning, onOpenDiagnostic
           Needs Chrome or Edge with Web Bluetooth, WebUSB, or Web Serial, and a compatible Bluetooth gateway or SM-PCE02 adapter.{" "}
           <Link href={DOCS_URL} target="_blank" rel="noreferrer" className="text-xs">
             Requirements and limitations
+            <Link.Icon />
+          </Link>
+          {" · "}
+          <Link href={REPO_MORE_OPTIONS_URL} target="_blank" rel="noreferrer" className="text-xs" data-testid="link-connect-repo">
+            More options on GitHub
             <Link.Icon />
           </Link>
         </p>

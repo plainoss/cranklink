@@ -3,7 +3,7 @@ import { UploadCloud, FileCheck2 } from "lucide-react";
 import { Alert, Button, Card, Chip, Disclosure, Link } from "@heroui/react";
 import type { InstrumentState } from "../../types.ts";
 import type { SessionController } from "../../core/sessionController.ts";
-import { RECOVERY_URL, userFacingError } from "../../domain/errors.ts";
+import { RECOVERY_URL, REPO_MORE_OPTIONS_URL, userFacingError } from "../../domain/errors.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 
 type ProgramTarget = "pair" | "dcas" | "rx";
@@ -187,7 +187,11 @@ export function FirmwareView({ state, controller, onOpenWarning }: FirmwareViewP
               </Alert.Description>
               {firmware.lastCheck.error && (
                 <Alert.Description className="text-xs leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">
-                  {userFacingError(firmware.lastCheck.error, state.transport)}
+                  {userFacingError(firmware.lastCheck.error, state.transport)}{" "}
+                  <Link href={REPO_MORE_OPTIONS_URL} target="_blank" rel="noreferrer" className="text-xs" data-testid="fw-check-repo-link">
+                    More options on GitHub
+                    <Link.Icon />
+                  </Link>
                 </Alert.Description>
               )}
             </Alert.Content>

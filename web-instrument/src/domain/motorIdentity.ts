@@ -40,6 +40,49 @@ export function e8000AllowsNormalBleRegulationWrites(dcasVersion: string | undef
   return version[0] < 4 || (version[0] === 4 && version[1] < 9);
 }
 
+/**
+ * Gateways that stay on normal BLE routing for the whole retained connection
+ * instead of forcing master mode (SC-E8000 0x12, SC-E7000 0x21, EW-EN100 0x22).
+ */
+export function isNormalRoutingGateway(
+  bluetoothMasterSeries: number | null,
+  bluetoothGatewayName: string | null,
+): boolean {
+  if (bluetoothMasterSeries !== null && [0x12, 0x21, 0x22].includes(bluetoothMasterSeries)) {
+    return true;
+  }
+  const gatewayName = bluetoothGatewayName?.trim().toUpperCase();
+  if (!gatewayName) return false;
+  for (const prefix of ["SC-E8000", "SC-E7000", "EW-EN100"]) {
+    if (gatewayName === prefix) return true;
+    if (gatewayName.startsWith(prefix)) {
+      const next = gatewayName[prefix.length];
+      if (next === "-" || next === " " || next === "_") return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Operator-facing guidance when a non-E8000 motor is connected over a normal-routing
+ * Bluetooth gateway, where region, wheel circumference, and lighting writes require USB.
+ */
+export function normalBleRoutingLimitationDescription(
+  modelSlug: string | undefined,
+  transport: TransportType | null,
+  bluetoothSystem: "steps" | "di2" | null,
+  bluetoothMasterSeries: number | null,
+  bluetoothGatewayName: string | null,
+): string | null {
+  if (transport !== "ble" || !modelSlug || modelSlug === "e8000" || modelSlug === "e8000-pre41") {
+    return null;
+  }
+  if (bluetoothSystem === "di2" || !isNormalRoutingGateway(bluetoothMasterSeries, bluetoothGatewayName)) {
+    return null;
+  }
+  return "This Bluetooth route locks region, wheel size, and lights; use a wired SM-PCE02 USB adapter.";
+}
+
 /** Operator-facing guidance for the DU-E8000 / DU-E8080 settings support banner. */
 export function e8000SettingsSupportDescription(
   modelSlug: string | undefined,

@@ -61,6 +61,8 @@ test.describe("cranklink Drive Unit Field Instrument (WASM + Wire Simulator)", (
     expect(report).toContain("connect sim");
     await page.getByRole("button", { name: "Back to connection", exact: true }).click();
     await expect(page.getByTestId("error-banner")).toBeVisible();
+    await expect(page.getByTestId("connect-error-repo-link")).toHaveAttribute("href", "https://github.com/plainoss/cranklink#coding-agent");
+    await expect(page.getByTestId("link-connect-repo")).toHaveAttribute("href", "https://github.com/plainoss/cranklink#coding-agent");
     await page.evaluate(() => (window as any).cranklinkInstrumentController.dismissError());
     await page.getByTestId("btn-connect-diagnostics").click();
     expect(await page.evaluate(() => (window as any).cranklinkInstrumentController.getState().logs.length)).toBe(failure.entries);
@@ -279,6 +281,8 @@ test.describe("cranklink Drive Unit Field Instrument (WASM + Wire Simulator)", (
       });
     });
     await expect(page.getByTestId("e8000-settings-support")).toContainText("independent speed slider is not available");
+    await expect(page.getByTestId("e8000-repo-link")).toHaveAttribute("href", "https://github.com/plainoss/cranklink#coding-agent");
+    await expect(page.getByTestId("link-sidebar-repo")).toHaveAttribute("href", "https://github.com/plainoss/cranklink#coding-agent");
     await expect(page.getByTestId("param-row-speed-limit")).toHaveCount(0);
     await page.getByTestId("param-row-destination").getByRole("button", { name: /Region & assist speed/ }).click();
     await expect(page.getByRole("option")).toHaveText(["Europe · 25 km/h", "United States · 32 km/h"]);
@@ -983,6 +987,7 @@ test("unplugging the selected USB adapter between commands offers Reconnect at o
   const banner = page.getByTestId("error-banner");
   await expect(banner).toContainText("USB adapter disconnected");
   await expect(banner.getByTestId("btn-error-reconnect")).toBeVisible();
+  await expect(banner.getByTestId("error-repo-link")).toHaveAttribute("href", "https://github.com/plainoss/cranklink#coding-agent");
   await expect(page.getByTestId("link-status")).toHaveText("Link closed");
   await expect(page.getByTestId("tx-item-tire-circumference")).toContainText("2281 mm");
 });

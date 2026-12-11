@@ -401,9 +401,9 @@ enum FirmwareCommand {
         #[arg(long, requires = "recovery")]
         reset: bool,
     },
-    /// Program guarded firmware image (dry-run by default; requires --write to commit)
+    /// EXPERIMENTAL: Program guarded firmware image (dry-run by default; --write can permanently brick the motor)
     Flash {
-        /// Allow live flashing on protocol-verified non-EP800 drive unit models
+        /// Allow live flashing on protocol-verified non-EP800 drive unit models (highly experimental; may permanently brick motor)
         #[arg(long, global = true, help_heading = "Safety")]
         allow_unverified_model: bool,
         #[command(subcommand)]
@@ -413,7 +413,7 @@ enum FirmwareCommand {
 
 #[derive(Subcommand)]
 enum FlashCommand {
-    /// Program D / DCAS microcontroller image over wired connection
+    /// EXPERIMENTAL: Program D / DCAS microcontroller image over wired connection (can permanently brick motor)
     Dcas {
         /// Path to DCAS container file (.dat)
         file: PathBuf,
@@ -442,7 +442,7 @@ enum FlashCommand {
         #[arg(long)]
         write: bool,
     },
-    /// Program M / Renesas RX microcontroller image over wired connection
+    /// EXPERIMENTAL: Program M / Renesas RX microcontroller image over wired connection (can permanently brick motor)
     Rx {
         /// Path to Renesas RX container file (.dat)
         file: PathBuf,
@@ -462,7 +462,7 @@ enum FlashCommand {
         #[arg(long)]
         write: bool,
     },
-    /// Program dual-MCU D+M in one serial-bound transaction over wired connection
+    /// EXPERIMENTAL: Program dual-MCU D+M in one serial-bound transaction over wired connection (can permanently brick motor)
     WiredPair {
         /// Path to DCAS container file (.dat)
         #[arg(long)]
@@ -486,7 +486,7 @@ enum FlashCommand {
         #[arg(long)]
         write: bool,
     },
-    /// Program dual-MCU D+M in one serial-bound transaction over BLE relay (BLE only)
+    /// EXPERIMENTAL: Program dual-MCU D+M in one serial-bound transaction over BLE relay (untested on hardware; can permanently brick motor)
     BlePair {
         /// Path to DCAS container file (.dat)
         #[arg(long)]
@@ -962,6 +962,10 @@ fn parse_serial_bytes(serial_str: &str) -> Result<[u8; 6]> {
         )
     })
 }
+
+/// Warning surfaced on every firmware flash dry-run, live write, and JSON output so both
+/// humans and coding agents see the experimental status and bricking risk before writing.
+const EXPERIMENTAL_FLASH_WARNING: &str = "WARNING: Firmware flashing is highly experimental and can permanently brick your motor (even unrecoverable by dealer tools). Confirm the user explicitly understands and accepts this risk before passing --write.";
 
 /// The warning for a write that failed after it started. Bluetooth has no
 /// recovery path, so after a `ble-pair` write the command is a wired one.
@@ -1518,6 +1522,8 @@ fn execute_firmware_command(
                                 "source_sha256": fw.metadata.source_sha256,
                                 "encrypted": fw.metadata.encrypted,
                                 "flash_state": "unmodified",
+                                "experimental": true,
+                                "warning": EXPERIMENTAL_FLASH_WARNING,
                                 "application_return_verified": before.is_some(),
                                 // Each requires_* flag names an option --write must carry.
                                 "requires_expect_sha256": !fw.metadata.encrypted,
@@ -1544,6 +1550,7 @@ fn execute_firmware_command(
                     if before.is_some() {
                         out_println!("- Application Return: Verified");
                     }
+                    out_println!("- {}", EXPERIMENTAL_FLASH_WARNING);
                     if needs_hash {
                         out_println!(">> Writing this plaintext image also requires --expect-sha256 <SHA-256 of the file you verified>.");
                     }
@@ -1557,6 +1564,7 @@ fn execute_firmware_command(
                     return Ok(());
                 }
 
+                notice_println!("{}", EXPERIMENTAL_FLASH_WARNING);
                 jnl.record("destructive-start", &fw.metadata)?;
                 let receipt = match s.flash_dcas(&fw.data, &boot, progress_reporter()) {
                     Ok(r) => r,
@@ -1770,6 +1778,8 @@ fn execute_firmware_command(
                                 "source_sha256": fw.metadata.source_sha256,
                                 "encrypted": fw.metadata.encrypted,
                                 "flash_state": "unmodified",
+                                "experimental": true,
+                                "warning": EXPERIMENTAL_FLASH_WARNING,
                                 // Each requires_* flag names an option --write must carry.
                                 "requires_expect_sha256": !fw.metadata.encrypted,
                                 "requires_allow_unverified_model": needs_opt_in,
@@ -1787,6 +1797,7 @@ fn execute_firmware_command(
                     out_println!("- Source SHA-256: {}", fw.metadata.source_sha256);
                     out_println!("- Integrity: {}", integrity_label(&fw.metadata));
                     out_println!("- Flash State: UNMODIFIED (No bytes written)");
+                    out_println!("- {}", EXPERIMENTAL_FLASH_WARNING);
                     if needs_hash {
                         out_println!(">> Writing this plaintext image also requires --expect-sha256 <SHA-256 of the file you verified>.");
                     }
@@ -1800,6 +1811,7 @@ fn execute_firmware_command(
                     return Ok(());
                 }
 
+                notice_println!("{}", EXPERIMENTAL_FLASH_WARNING);
                 jnl.record("destructive-start", &fw.metadata)?;
                 let receipt = match crate::rx::flash_with_policy(
                     &mut s,
@@ -2139,6 +2151,8 @@ fn execute_wired_pair(
                     "backup": (!backup_skipped).then_some(&backup_path),
                     "backup_skipped": backup_skipped,
                     "flash_state": "unmodified",
+                    "experimental": true,
+                    "warning": EXPERIMENTAL_FLASH_WARNING,
                     "requires_expect_dcas_sha256": !d.metadata.encrypted,
                     "requires_expect_rx_sha256": !m.metadata.encrypted,
                     "requires_allow_unverified_model": needs_opt_in,
@@ -2171,6 +2185,7 @@ fn execute_wired_pair(
         out_println!("- RX Integrity: {}", integrity_label(&m.metadata));
         out_println!("- Flash State: UNMODIFIED (No bytes written)");
         out_println!("- Application Return: Verified");
+        out_println!("- {}", EXPERIMENTAL_FLASH_WARNING);
         for (name, meta, expected, flag) in [
             (
                 "D",
@@ -2196,6 +2211,7 @@ fn execute_wired_pair(
     }
 
     // Stage 1: Program DCAS (D).
+    notice_println!("{}", EXPERIMENTAL_FLASH_WARNING);
     jnl.record("dcas-destructive-start", &d.metadata)?;
     let dcas_receipt = match s.flash_dcas(&d.data, &boot, progress_reporter()) {
         Ok(r) => r,
@@ -2894,6 +2910,7 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
                 out_println!("- DCAS Integrity: {}", integrity_label(&d.metadata));
                 out_println!("- RX Integrity: {}", integrity_label(&m.metadata));
                 out_println!("- Flash State: UNMODIFIED (No bytes written)");
+                out_println!("- {}", EXPERIMENTAL_FLASH_WARNING);
                 for (name, meta, expected, flag) in [
                     ("D", &d.metadata, expect_dcas_sha256, "--expect-dcas-sha256"),
                     ("M", &m.metadata, expect_rx_sha256, "--expect-rx-sha256"),
@@ -2918,6 +2935,8 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
                 "backup": (!backup_skipped).then_some(&backup_path),
                 "backup_skipped": backup_skipped,
                 "flash_state": "unmodified",
+                "experimental": true,
+                "warning": EXPERIMENTAL_FLASH_WARNING,
                 // Each requires_* flag names an option --write must carry.
                 "requires_expect_dcas_sha256": !d.metadata.encrypted,
                 "requires_expect_rx_sha256": !m.metadata.encrypted,
@@ -2925,6 +2944,7 @@ fn execute_ble_pair(cli: Cli, is_json: bool) -> Result<()> {
             }));
         }
 
+        notice_println!("{}", EXPERIMENTAL_FLASH_WARNING);
         jnl.record("dcas-destructive-start", &d.metadata)?;
         // The bootloader keeps the slot it was entered at; 31 is the recovery default.
         recovery = Some(recovery_command(RecoveryCommandArgs {
@@ -7194,5 +7214,19 @@ mod cli_tests {
         let dry = execute_settings(&mut Ep800ReadOnly, &id, &cmd, Some("010203040506")).unwrap();
         assert_eq!(dry["setting"], "destination");
         assert_eq!(dry["valid"], true);
+    }
+
+    #[test]
+    fn firmware_flash_help_and_warning_state_experimental_bricking_risk() {
+        assert!(EXPERIMENTAL_FLASH_WARNING.contains("highly experimental"));
+        assert!(EXPERIMENTAL_FLASH_WARNING.contains("permanently brick"));
+        let err = Cli::try_parse_from(["cranklink", "firmware", "flash", "--help"])
+            .err()
+            .expect("help should return a DisplayHelp error");
+        let help = err.to_string();
+        assert!(
+            help.contains("EXPERIMENTAL") && help.contains("permanently brick"),
+            "unexpected firmware flash help: {help}"
+        );
     }
 }
